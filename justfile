@@ -14,12 +14,12 @@ configure *xmake_args: setup-commonlib
 build: configure
     xmake build Mirrorborn
 
-# Build a clean distribution directory containing the plugin DLL.
-dist: configure
-    if (Test-Path "dist") { Remove-Item -LiteralPath "dist" -Recurse -Force }
-    New-Item -ItemType Directory -Path "dist" | Out-Null
-    xmake build Mirrorborn
-    Copy-Item -LiteralPath "build/release/bin/Mirrorborn.dll" -Destination "dist/"
+# Build the installable VR bundle: DLL, MCM plugin, Papyrus scripts, and quest SEQ.
+dist caprica="build/caprica/Caprica.exe" papyrus_imports="build/skyui": build
+    $ErrorActionPreference = 'Stop'; $compiler = (Resolve-Path -LiteralPath '{{caprica}}').Path; $imports = (('{{papyrus_imports}}' -split ';') | ForEach-Object { (Resolve-Path -LiteralPath $_).Path }) -join ';'; & $compiler -g skyrim -f scripts/papyrus/skyrim.flg -i $imports -o build scripts/papyrus; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if (Test-Path "build/dist-stage") { Remove-Item -LiteralPath "build/dist-stage" -Recurse -Force -ErrorAction Stop }
+    node scripts/package-mcm.cjs build/release/bin/Mirrorborn.dll build build/dist-stage
+    $ErrorActionPreference = 'Stop'; if (Test-Path "dist") { Remove-Item -LiteralPath "dist" -Recurse -Force }; Move-Item -LiteralPath "build/dist-stage" -Destination "dist"
 
 # Format the plugin's C++ source files.
 format:
