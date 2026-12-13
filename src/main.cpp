@@ -1,5 +1,9 @@
 #include "pch.h"
 
+#include <Windows.h>
+#include <filesystem>
+#include <spdlog/sinks/basic_file_sink.h>
+
 using namespace REL::literals;
 
 namespace CCA
@@ -10,6 +14,21 @@ namespace CCA
 	constexpr std::uint32_t kAppearanceRecord = 0x4D524150;     // MRAP
 	constexpr std::uint32_t kAppearanceVersion = 4;
 	constexpr std::size_t kTraversalLimit = 4096;
+
+	void InitializeLogger()
+	{
+		const auto log_directory = SKSE::log::log_directory();
+		if (!log_directory) {
+			throw std::runtime_error("Could not resolve the SKSE log directory");
+		}
+
+		std::filesystem::create_directories(*log_directory);
+		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*log_directory / "Mirrorborn.log").string(), true);
+		auto logger = std::make_shared<spdlog::logger>("Mirrorborn", std::move(sink));
+		spdlog::set_default_logger(std::move(logger));
+		spdlog::set_level(spdlog::level::info);
+		spdlog::flush_on(spdlog::level::info);
+	}
 
 	struct OriginalMetrics
 	{
@@ -1019,18 +1038,26 @@ namespace CCA
 		}
 		switch (a_message->type) {
 		case SKSE::MessagingInterface::kPostPostLoad:
-			(void)TryRegisterRaceMenuCommand();
+			if (!REL::Module::IsVR()) {
+				(void)TryRegisterRaceMenuCommand();
+			}
 			break;
 		case SKSE::MessagingInterface::kDataLoaded:
-			(void)InstallHooks();
-			(void)TryRegisterRaceMenuCommand();
+			if (REL::Module::IsVR()) {
+				SKSE::log::info("Skyrim VR detected; appearance hooks remain disabled until VR sites are verified");
+			} else {
+				(void)InstallHooks();
+				(void)TryRegisterRaceMenuCommand();
+			}
 			break;
 		case SKSE::MessagingInterface::kPreLoadGame:
 		case SKSE::MessagingInterface::kNewGame:
 			RestoreFieldsAndClearStateForTransition();
 			break;
 		case SKSE::MessagingInterface::kPostLoadGame:
-			QueuePendingReapply();
+			if (!REL::Module::IsVR()) {
+				QueuePendingReapply();
+			}
 			break;
 		default:
 			break;
@@ -1043,18 +1070,31 @@ SKSEPluginInfo(
 	.Name = "Mirrorborn",
 	.Author = "Mirrorborn project",
 	.StructCompatibility = SKSE::StructCompatibility::Dependent,
-	.RuntimeCompatibility = { REL::Version{ 1, 6, 1170, 0 } })
+	.RuntimeCompatibility = { REL::Version{ 1, 6, 1170, 0 }, REL::Version{ 1, 4, 15, 1 } })
 
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
-	SKSE::Init(a_skse);
-	spdlog::set_level(spdlog::level::info);
-	spdlog::flush_on(spdlog::level::warn);
-
-	if (a_skse->RuntimeVersion() != REL::Version{ 1, 6, 1170, 0 }) {
-		SKSE::log::critical("Mirrorborn 1.0.0 only supports Skyrim 1.6.1170.0");
+	if (!a_skse) {
 		return false;
 	}
+	const auto runtime = a_skse->RuntimeVersion();
+	const bool is_ae = runtime == REL::Version{ 1, 6, 1170, 0 };
+	const bool is_vr = runtime == REL::Version{ 1, 4, 15, 1 };
+	if (!is_ae && !is_vr) {
+		OutputDebugStringA("Mirrorborn supports only Skyrim AE 1.6.1170.0 and SKSEVR runtime 1.4.15.1\n");
+		return false;
+	}
+	try {
+		CCA::InitializeLogger();
+	} catch (const std::exception& e) {
+		OutputDebugStringA(e.what());
+		OutputDebugStringA("\n");
+	}
+	if (is_vr && !std::filesystem::exists("Data/SKSE/Plugins/version-1-4-15-0.csv")) {
+		OutputDebugStringA("Mirrorborn VR requires Address Library version-1-4-15-0.csv\n");
+		return false;
+	}
+	SKSE::Init(a_skse);
 	const auto* serialization = SKSE::GetSerializationInterface();
 	const auto* messaging = SKSE::GetMessagingInterface();
 	const auto* tasks = SKSE::GetTaskInterface();

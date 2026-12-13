@@ -6,9 +6,9 @@ clang_format := "C:/Program Files/LLVM/bin/clang-format.exe"
 setup-commonlib:
     if (-not (Test-Path "lib/commonlibsse-ng/xmake.lua")) { git clone --depth 1 https://github.com/CharmedBaryon/CommonLibSSE-NG.git lib/commonlibsse-ng; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
 
-# Configure the MSVC x64 release build for Skyrim AE 1.6.1170.
+# Configure the single universal MSVC x64 AE/VR plugin build.
 configure *xmake_args: setup-commonlib
-    xmake f -m release --toolchain=msvc --skyrim_se=n --skyrim_ae=y --skyrim_vr=n --tests=n --skse_xbyak=n --yes {{xmake_args}}
+    xmake f -m release --plat=windows --toolchain=msvc --skyrim_se=n --skyrim_ae=y --skyrim_vr=y --tests=n --skse_xbyak=n --yes {{xmake_args}}
 
 # Configure and build the plugin.
 build: configure
