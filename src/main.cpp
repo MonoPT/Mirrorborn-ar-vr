@@ -91,6 +91,17 @@ namespace CCA
 		return std::isfinite(a_value) && a_value >= a_min && a_value <= a_max;
 	}
 
+	[[nodiscard]] bool SetActorScale(RE::Actor* a_actor, float a_scale)
+	{
+		auto* process = a_actor->GetActorRuntimeData().currentProcess;
+		if (!process) {
+			return false;
+		}
+		REL::Relocation<void(RE::AIProcess*, RE::Actor*, float)> setBaseScale{ RE::Offset::AIProcess::SetBaseScale };
+		setBaseScale(process, a_actor, a_scale);
+		return true;
+	}
+
 	void ConsolePrint(std::string_view a_message)
 	{
 		if (auto* console = RE::ConsoleLog::GetSingleton()) {
@@ -537,7 +548,7 @@ namespace CCA
 		if (g_hooksInstalled.load()) {
 			return true;
 		}
-		if (REL::Module::get().version() != SKSE::RUNTIME_SSE_1_6_1170) {
+		if (REL::Module::get().version() != REL::Version{ 1, 6, 1170, 0 }) {
 			SKSE::log::critical("Unsupported runtime {}; this build requires 1.6.1170.0", REL::Module::get().version().string());
 			return false;
 		}
@@ -564,11 +575,11 @@ namespace CCA
 			SKSE::AllocTrampoline(128);
 			auto& trampoline = SKSE::GetTrampoline();
 			g_originalFaceBuilder = reinterpret_cast<FaceBuilder_t>(
-				trampoline.write_call<5>(hooks[0].site, FaceBuilderHook, true));
+				trampoline.write_call<5>(hooks[0].site, FaceBuilderHook));
 			g_originalBodyRootBuilder = reinterpret_cast<BodyRootBuilder_t>(
-				trampoline.write_call<5>(hooks[1].site, BodyRootBuilderHook, true));
+				trampoline.write_call<5>(hooks[1].site, BodyRootBuilderHook));
 			g_originalBodyAttach = reinterpret_cast<BodyAttach_t>(
-				trampoline.write_call<5>(hooks[2].site, BodyAttachHook, true));
+				trampoline.write_call<5>(hooks[2].site, BodyAttachHook));
 		} catch (const std::exception& error) {
 			SKSE::log::critical("Failed while writing appearance hooks: {}", error.what());
 			return false;
@@ -616,6 +627,10 @@ namespace CCA
 			return { false, "the original player scale/weight snapshot is invalid" };
 		}
 
+		if (!SetActorScale(player, a_sourceEffectiveScale / playerBase->GetHeight())) {
+			return { false, "the player has no active AI process to update scale" };
+		}
+
 		g_state = {
 			.active = true,
 			.playerBase = playerBase,
@@ -626,7 +641,6 @@ namespace CCA
 		};
 
 		playerBase->weight = a_sourceBase->weight;
-		player->SetScale(a_sourceEffectiveScale / playerBase->GetHeight());
 		player->DoReset3D(true);
 		const auto transforms = CopySkeletonTransforms(player, sourceRace, a_sourceBase->GetSex());
 		if (!transforms.warning.empty()) {
@@ -669,9 +683,12 @@ namespace CCA
 			return { false, "the player base height is invalid; state was left active" };
 		}
 
+		if (!SetActorScale(player, original.effectiveScale / height)) {
+			return { false, "the player has no active AI process to restore scale" };
+		}
+
 		g_state = {};  // Disable donor hooks before rebuilding the normal player.
 		playerBase->weight = original.weight;
-		player->SetScale(original.effectiveScale / height);
 		player->DoReset3D(true);
 		SKSE::log::info("Reverted copied appearance; restored scale {} and weight {}", original.effectiveScale, original.weight);
 		return { true, "restored the player's original appearance, scale, and weight" };
@@ -685,7 +702,7 @@ namespace CCA
 			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 				const auto height = g_state.playerBase->GetHeight();
 				if (IsFiniteInRange(height, 0.05F, 20.0F) && IsFiniteInRange(g_state.original.effectiveScale, 0.05F, 20.0F)) {
-					player->SetScale(g_state.original.effectiveScale / height);
+					(void)SetActorScale(player, g_state.original.effectiveScale / height);
 				}
 			}
 		}
@@ -1026,11 +1043,7 @@ SKSEPluginInfo(
 	.Name = "Mirrorborn",
 	.Author = "Mirrorborn project",
 	.StructCompatibility = SKSE::StructCompatibility::Dependent,
-	.RuntimeCompatibility = {
-		SKSE::RUNTIME_SSE_1_6_1170,
-		REL::Version{}, REL::Version{}, REL::Version{}, REL::Version{}, REL::Version{},
-		REL::Version{}, REL::Version{}, REL::Version{}, REL::Version{}, REL::Version{},
-		REL::Version{}, REL::Version{}, REL::Version{}, REL::Version{}, REL::Version{} })
+	.RuntimeCompatibility = { REL::Version{ 1, 6, 1170, 0 } })
 
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
@@ -1038,7 +1051,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	spdlog::set_level(spdlog::level::info);
 	spdlog::flush_on(spdlog::level::warn);
 
-	if (a_skse->RuntimeVersion() != SKSE::RUNTIME_SSE_1_6_1170) {
+	if (a_skse->RuntimeVersion() != REL::Version{ 1, 6, 1170, 0 }) {
 		SKSE::log::critical("Mirrorborn 1.0.0 only supports Skyrim 1.6.1170.0");
 		return false;
 	}

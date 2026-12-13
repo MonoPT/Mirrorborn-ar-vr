@@ -1,0 +1,27 @@
+set shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
+
+clang_format := "C:/Program Files/LLVM/bin/clang-format.exe"
+
+# Fetch the xmake-based CommonLibSSE-NG dependency if it is not present.
+setup-commonlib:
+    if (-not (Test-Path "lib/commonlibsse-ng/xmake.lua")) { git clone --depth 1 https://github.com/CharmedBaryon/CommonLibSSE-NG.git lib/commonlibsse-ng; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+
+# Configure the MSVC x64 release build for Skyrim AE 1.6.1170.
+configure *xmake_args: setup-commonlib
+    xmake f -m release --toolchain=msvc --skyrim_se=n --skyrim_ae=y --skyrim_vr=n --tests=n --skse_xbyak=n --yes {{xmake_args}}
+
+# Configure and build the plugin.
+build: configure
+    xmake build Mirrorborn
+
+# Format the plugin's C++ source files.
+format:
+    & "{{clang_format}}" -i src/main.cpp src/pch.h include/CCA/SKEEAPI.h
+
+# Check C++ formatting without changing files.
+format-check:
+    & "{{clang_format}}" --dry-run --Werror src/main.cpp src/pch.h include/CCA/SKEEAPI.h
+
+# Remove generated build outputs.
+clean:
+    xmake clean
