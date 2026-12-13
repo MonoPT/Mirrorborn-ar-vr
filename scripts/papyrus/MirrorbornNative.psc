@@ -1,6 +1,9 @@
 Scriptname MirrorbornNative Hidden Native
 
 Function RefreshDonors() Global Native
+Function RefreshRecent() Global Native
+Function SearchDonors(String query) Global Native
+String Function DonorPlugin(Int index) Global Native
 Int Function DonorCount() Global Native
 String Function DonorName(Int index) Global Native
 String Function DonorReason(Int index) Global Native

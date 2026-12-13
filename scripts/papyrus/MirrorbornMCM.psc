@@ -7,6 +7,14 @@ Int revertOption = -1
 Int pendingAction = -2 ; -2: none, -1: revert, otherwise donor index
 Bool menuOpen = False
 Bool refreshing = False
+Bool searchAll = False
+Bool showRecent = False
+Int recentOption = -1
+String query = ""
+Int modeOption = -1
+Int searchOption = -1
+Int searchRequest = 0
+Int clearOption = -1
 
 Event OnConfigInit()
     ModName = "Mirrorborn"
@@ -15,20 +23,27 @@ EndEvent
 Event OnConfigOpen()
     menuOpen = True
     if pendingAction == -2
-        RefreshNearby()
+        RefreshList()
     endif
 EndEvent
 
 Event OnConfigClose()
     menuOpen = False
+    searchRequest += 1
 EndEvent
 
-Function RefreshNearby()
+Function RefreshList()
     if refreshing
         return
     endif
     refreshing = True
-    MirrorbornNative.RefreshDonors()
+    if showRecent
+        MirrorbornNative.RefreshRecent()
+    elseif searchAll
+        MirrorbornNative.SearchDonors(query)
+    else
+        MirrorbornNative.RefreshDonors()
+    endif
     Int attempts = 0
     while menuOpen && MirrorbornNative.DonorCount() < 0 && attempts < 20
         Utility.WaitMenuMode(0.1)
@@ -46,6 +61,10 @@ Event OnPageReset(String page)
     donorReasons = new String[40]
     revertOption = -1
     refreshOption = -1
+    modeOption = -1
+    recentOption = -1
+    searchOption = -1
+    clearOption = -1
     SetCursorFillMode(TOP_TO_BOTTOM)
     AddHeaderOption("Appearance")
     if pendingAction != -2
@@ -55,13 +74,44 @@ Event OnPageReset(String page)
     if MirrorbornNative.HasCopy()
         revertOption = AddTextOption("Revert appearance", "Restore")
     endif
-    refreshOption = AddTextOption("Refresh nearby characters", "Refresh")
-    AddHeaderOption("Nearby characters")
+    if showRecent
+        modeOption = AddTextOption("Show nearby characters", "Switch")
+        AddHeaderOption("Recent presets")
+    elseif searchAll
+        recentOption = AddTextOption("Recent presets", "Show")
+        modeOption = AddTextOption("Show nearby characters", "Switch")
+        if SKSE.GetPluginVersion("VRKeyboard") >= 0
+            if query == ""
+                searchOption = AddTextOption("Search by name", "Enter name")
+            else
+                searchOption = AddTextOption("Search by name", query)
+                clearOption = AddTextOption("Clear search", "Clear")
+            endif
+        else
+            AddTextOption("Search by name", "Requires VR Keyboard", OPTION_FLAG_DISABLED)
+        endif
+        AddHeaderOption("Search all NPCs")
+        if StringUtil.GetLength(query) < 2
+            AddTextOption("Enter at least two characters", "", OPTION_FLAG_DISABLED)
+            return
+        endif
+    else
+        recentOption = AddTextOption("Recent presets", "Show")
+        modeOption = AddTextOption("Search all NPCs by name", "Switch")
+        refreshOption = AddTextOption("Refresh nearby characters", "Refresh")
+        AddHeaderOption("Nearby characters")
+    endif
     if count < 0
         AddTextOption("List unavailable", "Try Refresh", OPTION_FLAG_DISABLED)
         return
     elseif count == 0
-        AddTextOption("No loaded characters nearby", "", OPTION_FLAG_DISABLED)
+        if showRecent
+            AddTextOption("No recent presets", "", OPTION_FLAG_DISABLED)
+        elseif searchAll
+            AddTextOption("No matching NPC records", "", OPTION_FLAG_DISABLED)
+        else
+            AddTextOption("No loaded characters nearby", "", OPTION_FLAG_DISABLED)
+        endif
         return
     endif
     Int index = 0
@@ -71,9 +121,13 @@ Event OnPageReset(String page)
         String reason = MirrorbornNative.DonorReason(index)
         donorReasons[index] = reason
         if reason == ""
-            donorOptions[index] = AddTextOption(name, "Copy")
+            if searchAll || showRecent
+                donorOptions[index] = AddTextOption(name, MirrorbornNative.DonorPlugin(index))
+            else
+                donorOptions[index] = AddTextOption(name, "Copy")
+            endif
         else
-            if !showedIncompatible
+            if !showedIncompatible && !showRecent
                 AddHeaderOption("Incompatible")
                 showedIncompatible = True
             endif
@@ -87,8 +141,29 @@ Event OnOptionSelect(Int option)
     if pendingAction != -2 || refreshing
         return
     endif
-    if option == refreshOption
-        RefreshNearby()
+    if option == recentOption
+        showRecent = True
+        RefreshList()
+        return
+    elseif option == modeOption
+        if showRecent
+            showRecent = False
+            searchAll = False
+        else
+            searchAll = !searchAll
+        endif
+        RefreshList()
+        return
+    elseif option == searchOption
+        OpenNameSearch()
+        return
+    elseif option == clearOption
+        searchRequest += 1
+        query = ""
+        RefreshList()
+        return
+    elseif option == refreshOption
+        RefreshList()
         return
     elseif option == revertOption
         pendingAction = -1
@@ -107,6 +182,27 @@ Event OnOptionSelect(Int option)
         ForcePageReset()
     endif
 EndEvent
+
+Function OpenNameSearch()
+    if SKSE.GetPluginVersion("VRKeyboard") < 0 || !VRKeyboard.OpenKeyboard(query)
+        Debug.Notification("Mirrorborn: Could not open VR Keyboard.")
+        return
+    endif
+    searchRequest += 1
+    Int request = searchRequest
+    Int polls = 0
+    ; Empty results can mean the keyboard is still open or was canceled.
+    while menuOpen && searchAll && !showRecent && searchRequest == request && polls < 600
+        String entered = VRKeyboard.PollForFinishedKeyboardEntry()
+        if entered != ""
+            query = entered
+            RefreshList()
+            return
+        endif
+        Utility.WaitMenuMode(0.25)
+        polls += 1
+    endwhile
+EndFunction
 
 Event OnUpdate()
     if pendingAction == -2

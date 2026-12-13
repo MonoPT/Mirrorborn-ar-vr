@@ -1,66 +1,63 @@
-# Mirrorborn VR
+# Mirrorborn AE/VR
 
-This repository is a fork of [Zoldyg-1/Mirrorborn](https://github.com/Zoldyg-1/Mirrorborn), intended to add Skyrim VR support to the original Mirrorborn mod. The DLL supports Skyrim AE 1.6.1170 and includes experimental copy/revert for Skyrim VR.
+Copy an NPC’s appearance onto your character in **Skyrim AE or VR**, then switch back whenever you like. This fork of [Mirrorborn](https://github.com/Zoldyg-1/Mirrorborn) keeps the original AE console commands and adds experimental VR support through a **SkyUI VR Mod Configuration Menu (MCM)**.
 
-**Original mod:** [Mirrorborn - Copy NPC Appearance to the Player](https://www.nexusmods.com/skyrimspecialedition/mods/188509)
+## What’s new in VR
 
-## Requirements
+- **Nearby characters:** Browse loaded NPCs near you by name. Compatible characters appear first; incompatible ones are greyed out at the bottom.
+- **Search all NPCs by name:** Find someone even if they’re in another part of Skyrim. Search includes NPCs added by your enabled mods. Compatible results show their source plugin so you can tell same-name entries apart.
+- **Recent presets:** The menu remembers your last 10 distinct successful copies for each save. Copying the same NPC again moves them to the top without adding a duplicate.
+- **Revert appearance:** Restore your original look. This option only appears while a copy is active.
 
-- Skyrim SE/AE 1.6.1170
-- SKSE64 2.2.6
-- Address Library for SKSE Plugins
-- RaceMenu 0.4.20+
+## Install on Skyrim VR
 
-### Skyrim VR development test
+**Requirements**
 
-Use Skyrim VR 1.4.15, SKSEVR 2.0.12, VR Address Library
-(`Data/SKSE/Plugins/version-1-4-15-0.csv`), and SkyUI VR. Install the entire
-`dist` bundle as a mod and enable `MirrorbornMCM.esp` after
-`SkyUI_SE.esp`. Remove or disable any older copy of `Mirrorborn.dll`, including
-copies in MO2's Overwrite folder.
+- Skyrim VR **1.4.15** and **SKSEVR 2.0.12**
+- **VR Address Library for SKSEVR**
+- **SkyUI VR** and its requirements
+- [**VR Keyboard**](https://www.nexusmods.com/skyrimspecialedition/mods/64319) — required for **Search by name** only. Nearby characters and Recent presets work without it.
 
-Open **Mod Configuration → Mirrorborn**. Pick a nearby character to copy, or
-choose **Revert appearance** if a copy is active. Incompatible characters are
-listed below compatible ones and cannot be selected. Close the menu to apply
-the action. A successful copy shows a HUD notification with the donor's name;
-check `Mirrorborn.log` for details.
+RaceMenu is not required on VR.
 
-Run `just dist` to build the complete bundle in `dist`. Packaging requires
-Node.js, Caprica, and Papyrus imports for SkyUI VR and Skyrim. The recipe defaults
-to `build/caprica/Caprica.exe` and imports from `build/skyui`. To use other paths,
-pass the compiler and a semicolon-separated list of import directories:
+1. Install the entire VR bundle (`dist` if you built it yourself) as one mod in your mod manager.
+2. Enable `MirrorbornMCM.esp` and load it after `SkyUI_SE.esp`.
+3. If you’re upgrading, remove or disable older copies of `Mirrorborn.dll`, including any copy in Mod Organizer 2’s **Overwrite** folder.
+
+## Use the MCM
+
+Load your save and open **Mod Configuration → Mirrorborn**. Pick a nearby character, open **Recent presets**, or choose **Search all NPCs by name**. For a search, select **Search by name**, type at least two characters in the VR keyboard, and confirm. Select a match, then **close the menu to apply the copy**. A HUD notification tells you who was copied.
+
+To restore your character, choose **Revert appearance** and close the menu again.
+
+### What gets copied?
+
+Mirrorborn copies the NPC’s appearance, not their outfit. **Nearby characters** uses the live NPC as the donor. **Search by name** and **Recent presets** use the NPC’s base record from your load order, so they don’t include changes applied only to the live NPC. Donors must have a supported humanoid setup and match your character’s sex; child races aren’t supported.
+
+An active copy and your recent presets are saved in the SKSE co-save. Loading that save reapplies the copy, and **Revert appearance** still restores your original look. If the donor is no longer available, Mirrorborn skips the restore and logs why. Earlier VR builds that only saved recent presets cannot recover an active copy they never saved.
+
+VR uses the same appearance rebuild as AE, including donor scale, skeleton transforms, and armor attachment. Reverting restores your original scale and weight and rebuilds your original model. If you use **VRIK**, you may need to recalibrate after copying or reverting, especially when the donor is a different height.
+
+VR support is still experimental. Use a test save when trying a new build, and check `Mirrorborn.log` in your SKSEVR logs folder if a copy fails.
+
+## Skyrim AE
+
+For Skyrim AE **1.6.1170**, use **SKSE64 2.2.6**, **Address Library for SKSE Plugins**, and **RaceMenu 0.4.20+**. Install only `Mirrorborn.dll` under `Data/SKSE/Plugins`, not the VR MCM bundle. The original console commands are unchanged: select an NPC and use `skee copy`, then use `skee revert` to restore your appearance or `skee status` to check the current state.
+
+## Build from source
+
+- `just build` builds the DLL at `build/release/bin/Mirrorborn.dll`. Requires Visual Studio 2022, `just`, and xmake 3.0.0 or later.
+- `just dist` builds the complete VR mod in `dist`. It also requires Node.js, Caprica, and Papyrus imports for SkyUI VR, Skyrim, and VR Keyboard. The default paths are `build/caprica/Caprica.exe` and `build/skyui`.
+
+To use a different compiler or import directory, pass the compiler path followed by a semicolon-separated list of import directories:
 
 ```powershell
-just dist 'C:/Tools/Caprica.exe' 'C:/Papyrus/SkyUI-VR;C:/Papyrus/Skyrim'
-```
-
-For AE, use `just build` and install only `build/release/bin/Mirrorborn.dll`;
-the MCM bundle is for VR.
-
-Use a disposable save and revert before saving. VR does not write or
-reapply Mirrorborn co-save records, change player scale, or copy skeleton
-transforms. VR targeting and visual behavior still need in-game testing.
-See the [VR validation notes](docs/skyrim-vr-validation.md).
-
-## Building
-
-```powershell
-just build
-```
-
-The `justfile` also provides `just configure`, `just format`,
-`just format-check`, and `just clean`. Building requires Visual Studio 2022,
-`just`, xmake 3.0.0+, and CommonLibSSE-NG at `lib/commonlibsse-ng`.
-
-Output:
-
-```text
-build/release/bin/Mirrorborn.dll
+just dist 'C:/Tools/Caprica.exe' 'C:/Papyrus/SkyUI-VR;C:/Papyrus/Skyrim;C:/Papyrus/VRKeyboard'
 ```
 
 ## Credits
 
-- SKSE Team
-- CommonLibSSE-NG contributors
-- meh321 - Address Library for SKSE Plugins
-- expired6978 - RaceMenu
+- [Zoldyg-1](https://github.com/Zoldyg-1) — [original Mirrorborn mod](https://www.nexusmods.com/skyrimspecialedition/mods/188509)
+- The SKSE, CommonLibSSE-NG, and SkyUI VR contributors
+- meh321 and the VR Address Library contributors
+- expired6978 — RaceMenu
