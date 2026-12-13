@@ -80,15 +80,20 @@ Event OnPageReset(String page)
     elseif searchAll
         recentOption = AddTextOption("Recent presets", "Show")
         modeOption = AddTextOption("Show nearby characters", "Switch")
-        if SKSE.GetPluginVersion("VRKeyboard") >= 0
+        if !MirrorbornNative.IsVR()
+            searchOption = AddInputOption("Search by name", query, OPTION_FLAG_NONE)
+        elseif SKSE.GetPluginVersion("VRKeyboard") >= 0
             if query == ""
                 searchOption = AddTextOption("Search by name", "Enter name")
             else
                 searchOption = AddTextOption("Search by name", query)
-                clearOption = AddTextOption("Clear search", "Clear")
+
             endif
         else
             AddTextOption("Search by name", "Requires VR Keyboard", OPTION_FLAG_DISABLED)
+        endif
+        if query != ""
+            clearOption = AddTextOption("Clear search", "Clear")
         endif
         AddHeaderOption("Search all NPCs")
         if StringUtil.GetLength(query) < 2
@@ -154,7 +159,7 @@ Event OnOptionSelect(Int option)
         endif
         RefreshList()
         return
-    elseif option == searchOption
+    elseif option == searchOption && MirrorbornNative.IsVR()
         OpenNameSearch()
         return
     elseif option == clearOption
@@ -180,6 +185,19 @@ Event OnOptionSelect(Int option)
     if pendingAction != -2
         RegisterForSingleUpdate(0.1)
         ForcePageReset()
+    endif
+EndEvent
+
+Event OnOptionInputOpen(Int option)
+    if option == searchOption
+        SetInputDialogStartText(query)
+    endif
+EndEvent
+
+Event OnOptionInputAccept(Int option, String entered)
+    if option == searchOption && !refreshing && pendingAction == -2
+        query = entered
+        RefreshList()
     endif
 EndEvent
 

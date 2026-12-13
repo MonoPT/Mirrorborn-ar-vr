@@ -1,8 +1,8 @@
 # Mirrorborn AE/VR
 
-Copy an NPC’s appearance onto your character in **Skyrim AE or VR**, then switch back whenever you like. This fork of [Mirrorborn](https://github.com/Zoldyg-1/Mirrorborn) keeps the original AE console commands and adds experimental VR support through a **SkyUI VR Mod Configuration Menu (MCM)**.
+Copy an NPC’s appearance onto your character in **Skyrim AE or VR**, then switch back whenever you like. This fork of [Mirrorborn](https://github.com/Zoldyg-1/Mirrorborn) adds experimental VR support and a **SkyUI Mod Configuration Menu (MCM)** for both editions, while keeping the original AE console commands.
 
-## What’s new in VR
+## What’s in the MCM
 
 - **Nearby characters:** Browse loaded NPCs near you by name. Compatible characters appear first; incompatible ones are greyed out at the bottom.
 - **Search all NPCs by name:** Find someone even if they’re in another part of Skyrim. Search includes NPCs added by your enabled mods. Compatible results show their source plugin so you can tell same-name entries apart.
@@ -20,13 +20,13 @@ Copy an NPC’s appearance onto your character in **Skyrim AE or VR**, then swit
 
 RaceMenu is not required on VR.
 
-1. Install the entire VR bundle (`dist` if you built it yourself) as one mod in your mod manager.
+1. Install the entire bundle (`dist` if you built it yourself) as one mod in your mod manager.
 2. Enable `MirrorbornMCM.esp` and load it after `SkyUI_SE.esp`.
 3. If you’re upgrading, remove or disable older copies of `Mirrorborn.dll`, including any copy in Mod Organizer 2’s **Overwrite** folder.
 
 ## Use the MCM
 
-Load your save and open **Mod Configuration → Mirrorborn**. Pick a nearby character, open **Recent presets**, or choose **Search all NPCs by name**. For a search, select **Search by name**, type at least two characters in the VR keyboard, and confirm. Select a match, then **close the menu to apply the copy**. A HUD notification tells you who was copied.
+Load your save and open **Mod Configuration → Mirrorborn**. Pick a nearby character, open **Recent presets**, or choose **Search all NPCs by name**. For a search, select **Search by name**, type at least two characters, and confirm. AE opens a regular SkyUI text box; VR opens VR Keyboard. Select a match, then **close the menu to apply the copy**. A HUD notification tells you who was copied.
 
 To restore your character, choose **Revert appearance** and close the menu again.
 
@@ -42,12 +42,14 @@ VR support is still experimental. Use a test save when trying a new build, and c
 
 ## Skyrim AE
 
-For Skyrim AE **1.6.1170**, use **SKSE64 2.2.6**, **Address Library for SKSE Plugins**, and **RaceMenu 0.4.20+**. Install only `Mirrorborn.dll` under `Data/SKSE/Plugins`, not the VR MCM bundle. The original console commands are unchanged: select an NPC and use `skee copy`, then use `skee revert` to restore your appearance or `skee status` to check the current state.
+For Skyrim AE **1.6.1170**, use **SKSE64 2.2.6** and **Address Library for SKSE Plugins**. For the MCM, install **SkyUI** and the full `dist` bundle, then enable `MirrorbornMCM.esp` after `SkyUI_SE.esp`. You don’t need VR Keyboard on AE.
+
+If you prefer the original console commands, use **RaceMenu 0.4.20+**. Select an NPC and use `skee copy`, then use `skee revert` to restore your appearance or `skee status` to check the current state. For a console-only install, you only need `Mirrorborn.dll` under `Data/SKSE/Plugins`.
 
 ## Build from source
 
 - `just build` builds the DLL at `build/release/bin/Mirrorborn.dll`. Requires Visual Studio 2022, `just`, and xmake 3.0.0 or later.
-- `just dist` builds the complete VR mod in `dist`. It also requires Node.js, Caprica, and Papyrus imports for SkyUI VR, Skyrim, and VR Keyboard. The default paths are `build/caprica/Caprica.exe` and `build/skyui`.
+- `just dist` builds the complete AE/VR bundle in `dist`. It also requires Node.js, Caprica, and Papyrus imports for SkyUI (including its text-input API), Skyrim, and VR Keyboard. The default paths are `build/caprica/Caprica.exe` and `build/skyui`.
 
 To use a different compiler or import directory, pass the compiler path followed by a semicolon-separated list of import directories:
 

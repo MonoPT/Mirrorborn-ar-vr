@@ -1,5 +1,6 @@
 Scriptname MirrorbornNative Hidden Native
 
+Bool Function IsVR() Global Native
 Function RefreshDonors() Global Native
 Function RefreshRecent() Global Native
 Function SearchDonors(String query) Global Native

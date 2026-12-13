@@ -1236,9 +1236,15 @@ namespace CCA
 		QueueRevert();
 	}
 
+	bool MCMIsVR(RE::StaticFunctionTag*)
+	{
+		return REL::Module::IsVR();
+	}
+
 	bool RegisterMCMPapyrus(RE::BSScript::IVirtualMachine* a_vm)
 	{
 		constexpr auto script = "MirrorbornNative";
+		a_vm->RegisterFunction("IsVR", script, MCMIsVR);
 		a_vm->RegisterFunction("RefreshDonors", script, RefreshMCMDonors);
 		a_vm->RegisterFunction("SearchDonors", script, SearchMCMDonors);
 		a_vm->RegisterFunction("RefreshRecent", script, RefreshMCMRecent);
@@ -1339,13 +1345,13 @@ namespace CCA
 
 	void SaveCallback(SKSE::SerializationInterface* a_intfc)
 	{
-		if (REL::Module::IsVR()) {
+		{
 			std::scoped_lock lock{ g_mcmLock };
 			if (!g_recentPresets.empty()) {
 				std::array<RE::FormID, kRecentPresetLimit> record{};
 				std::ranges::copy(g_recentPresets, record.begin());
 				if (!a_intfc->WriteRecord(kRecentPresetRecord, kRecentPresetVersion, record)) {
-					SKSE::log::error("Failed to serialize VR recent presets");
+					SKSE::log::error("Failed to serialize recent presets");
 				}
 			}
 		}
@@ -1408,7 +1414,7 @@ namespace CCA
 		std::uint32_t version = 0;
 		std::uint32_t length = 0;
 		while (a_intfc->GetNextRecordInfo(type, version, length)) {
-			if (isVR && type == kRecentPresetRecord) {
+			if (type == kRecentPresetRecord) {
 				ReadMCMHistoryRecord(a_intfc, version, length, recent);
 				continue;
 			}
@@ -1482,7 +1488,7 @@ namespace CCA
 			};
 		}
 
-		if (isVR) {
+		{
 			std::scoped_lock lock{ g_mcmLock };
 			g_recentPresets = std::move(recent);
 			g_mcmDonors.clear();
@@ -1497,9 +1503,7 @@ namespace CCA
 
 	void RevertCallback(SKSE::SerializationInterface*)
 	{
-		if (REL::Module::IsVR()) {
-			ClearMCMHistory();
-		}
+		ClearMCMHistory();
 		RestoreFieldsAndClearStateForTransition();
 	}
 
@@ -1624,11 +1628,9 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 		return false;
 	}
 
-	if (is_vr) {
-		const auto* papyrus = SKSE::GetPapyrusInterface();
-		if (!papyrus || !papyrus->Register(CCA::RegisterMCMPapyrus)) {
-			SKSE::log::error("Could not register Mirrorborn's VR MCM functions");
-		}
+	const auto* papyrus = SKSE::GetPapyrusInterface();
+	if (!papyrus || !papyrus->Register(CCA::RegisterMCMPapyrus)) {
+		SKSE::log::error("Could not register Mirrorborn's MCM functions");
 	}
 
 	serialization->SetUniqueID(CCA::kSerializationID);

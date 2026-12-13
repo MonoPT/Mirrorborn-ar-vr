@@ -1,3 +1,6 @@
+# Local development notes
+/docs/
+
 # Build outputs and intermediates
 build/
 bin/
