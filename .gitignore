@@ -17,6 +17,8 @@ dist/
 .xmake/
 *.xmake
 
+dist/
+
 # Visual Studio / IDE metadata
 .vs/
 *.vcxproj.user

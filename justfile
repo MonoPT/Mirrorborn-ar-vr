@@ -14,6 +14,13 @@ configure *xmake_args: setup-commonlib
 build: configure
     xmake build Mirrorborn
 
+# Build a clean distribution directory containing the plugin DLL.
+dist: configure
+    if (Test-Path "dist") { Remove-Item -LiteralPath "dist" -Recurse -Force }
+    New-Item -ItemType Directory -Path "dist" | Out-Null
+    xmake build Mirrorborn
+    Copy-Item -LiteralPath "build/release/bin/Mirrorborn.dll" -Destination "dist/"
+
 # Format the plugin's C++ source files.
 format:
     & "{{clang_format}}" -i src/main.cpp src/pch.h include/CCA/SKEEAPI.h
