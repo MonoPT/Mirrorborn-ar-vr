@@ -1,5 +1,9 @@
 #include "pch.h"
 
+#include <Windows.h>
+#include <filesystem>
+#include <spdlog/sinks/basic_file_sink.h>
+
 using namespace REL::literals;
 
 namespace CCA
@@ -10,6 +14,21 @@ namespace CCA
 	constexpr std::uint32_t kAppearanceRecord = 0x4D524150;     // MRAP
 	constexpr std::uint32_t kAppearanceVersion = 4;
 	constexpr std::size_t kTraversalLimit = 4096;
+
+	void InitializeLogger()
+	{
+		const auto log_directory = SKSE::log::log_directory();
+		if (!log_directory) {
+			throw std::runtime_error("Could not resolve the SKSE log directory");
+		}
+
+		std::filesystem::create_directories(*log_directory);
+		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*log_directory / "Mirrorborn.log").string(), true);
+		auto logger = std::make_shared<spdlog::logger>("Mirrorborn", std::move(sink));
+		spdlog::set_default_logger(std::move(logger));
+		spdlog::set_level(spdlog::level::info);
+		spdlog::flush_on(spdlog::level::info);
+	}
 
 	struct OriginalMetrics
 	{
@@ -91,8 +110,23 @@ namespace CCA
 		return std::isfinite(a_value) && a_value >= a_min && a_value <= a_max;
 	}
 
+	[[nodiscard]] bool SetActorScale(RE::Actor* a_actor, float a_scale)
+	{
+		auto* process = a_actor->GetActorRuntimeData().currentProcess;
+		if (!process) {
+			return false;
+		}
+		REL::Relocation<void(RE::AIProcess*, RE::Actor*, float)> setBaseScale{ RE::Offset::AIProcess::SetBaseScale };
+		setBaseScale(process, a_actor, a_scale);
+		return true;
+	}
+
 	void ConsolePrint(std::string_view a_message)
 	{
+		if (REL::Module::IsVR()) {
+			SKSE::log::info("{}", a_message);
+			return;
+		}
 		if (auto* console = RE::ConsoleLog::GetSingleton()) {
 			const std::string text{ a_message };
 			console->Print("%s", text.c_str());
@@ -161,7 +195,7 @@ namespace CCA
 		float a_sourceEffectiveScale)
 	{
 		if (!g_hooksInstalled.load()) {
-			return "the 1.6.1170 appearance hooks are not installed; see the SKSE log";
+			return "the appearance hooks are not installed; see the Mirrorborn log";
 		}
 		if (!a_player || !a_playerBase || !a_sourceBase || !a_sourceRace) {
 			return "the player or donor base data is unavailable";
@@ -532,12 +566,189 @@ namespace CCA
 		return false;
 	}
 
+	bool g_vrFaceInstalled = false;
+
+	void VRFaceProbe(RE::TESNPC* a_base, RE::Actor* a_actor)
+	{
+		static std::atomic_bool loggedFirstNPC{ false };
+		static std::atomic_bool loggedPlayer{ false };
+		const auto actorID = a_actor ? a_actor->GetFormID() : 0;
+		const bool isPlayer = actorID == 0x14;
+		FaceBuilderHook(a_base, a_actor);
+		if (!(isPlayer ? loggedPlayer : loggedFirstNPC).exchange(true)) {
+			SKSE::log::info("VR face probe: {} actor {:08X}", isPlayer ? "player" : "non-player", actorID);
+		}
+	}
+
+	void InstallVRFaceProbe()
+	{
+		const auto& module = REL::Module::get();
+		if (module.version() != REL::Version{ 1, 4, 15, 0 }) {
+			SKSE::log::warn("VR face probe skipped: unexpected executable version");
+			return;
+		}
+
+		const auto text = module.segment(REL::Segment::textx);
+		const auto site = module.base() + 0x2A5AF0;
+		const auto target = module.base() + 0x374950;
+		constexpr std::array<std::uint8_t, 5> callBytes{ 0xE8, 0x5B, 0xEE, 0x0C, 0x00 };
+		constexpr std::array<std::uint8_t, 9> entryBytes{ 0x48, 0x89, 0x4C, 0x24, 0x08, 0x55, 0x53, 0x56, 0x57 };
+		const auto insideText = [&](std::uintptr_t a_address, std::size_t a_size) {
+			return a_address >= text.address() && a_size <= text.size() &&
+			       a_address - text.address() <= text.size() - a_size;
+		};
+		if (!insideText(site, callBytes.size()) || !insideText(target, entryBytes.size()) ||
+			std::memcmp(reinterpret_cast<const void*>(site), callBytes.data(), callBytes.size()) != 0 ||
+			std::memcmp(reinterpret_cast<const void*>(target), entryBytes.data(), entryBytes.size()) != 0) {
+			SKSE::log::warn("VR face probe skipped: live code bytes did not match");
+			return;
+		}
+
+		try {
+			SKSE::AllocTrampoline(128);
+			g_originalFaceBuilder = reinterpret_cast<FaceBuilder_t>(target);
+			SKSE::GetTrampoline().write_call<5>(site, VRFaceProbe);
+			g_vrFaceInstalled = true;
+			SKSE::log::info("VR face hook installed");
+		} catch (const std::exception& error) {
+			SKSE::log::error("Could not install VR face probe: {}", error.what());
+		}
+	}
+
+	void InspectVRBodyCalls()
+	{
+		const auto& module = REL::Module::get();
+		if (module.version() != REL::Version{ 1, 4, 15, 0 }) {
+			SKSE::log::warn("VR body probe skipped: unexpected executable version");
+			return;
+		}
+
+		constexpr std::uintptr_t rebuildRVA = 0x65A140;
+		constexpr std::uintptr_t attachRVA = 0x373880;
+		constexpr std::size_t scanSize = 0x600;
+		constexpr std::size_t callSize = 5;
+		const auto base = module.base();
+		const auto start = base + rebuildRVA;
+		const auto text = module.segment(REL::Segment::textx);
+		if (start < text.address() || scanSize > text.size() || start - text.address() > text.size() - scanSize) {
+			SKSE::log::warn("VR body probe skipped: model rebuild range is outside executable code");
+			return;
+		}
+
+		const auto* bytes = reinterpret_cast<const std::uint8_t*>(start);
+		const auto targetAt = [&](std::size_t a_offset) {
+			std::int32_t displacement = 0;
+			std::memcpy(&displacement, bytes + a_offset + 1, sizeof(displacement));
+			return start + a_offset + callSize + displacement;
+		};
+		bool foundAttach = false;
+		for (std::size_t offset = 0; offset + callSize <= scanSize; ++offset) {
+			if (bytes[offset] != 0xE8 || targetAt(offset) != base + attachRVA) {
+				continue;
+			}
+			foundAttach = true;
+			SKSE::log::info("VR body probe: attach call candidate at RVA {:X} -> {:X}", rebuildRVA + offset, attachRVA);
+
+			const auto first = offset > 64 ? offset - 64 : 0;
+			std::string window;
+			for (auto pos = first; pos < offset + callSize; ++pos) {
+				std::format_to(std::back_inserter(window), "{:02X} ", bytes[pos]);
+			}
+			SKSE::log::info("VR body probe: bytes from RVA {:X}: {}", rebuildRVA + first, window);
+			for (auto pos = first; pos + callSize <= offset; ++pos) {
+				if (bytes[pos] != 0xE8) {
+					continue;
+				}
+				const auto target = targetAt(pos);
+				if (target >= text.address() && target - text.address() < text.size()) {
+					SKSE::log::info("VR body probe: preceding call candidate at RVA {:X} -> {:X}", rebuildRVA + pos, target - base);
+				}
+			}
+		}
+		if (!foundAttach) {
+			SKSE::log::warn("VR body probe: no direct attach call found in the model rebuild scan range");
+		}
+	}
+
+	thread_local const void* g_vrProbeBuiltRootSlot = nullptr;
+
+	void VRBodyRootProbe(RE::TESNPC* a_base, RE::NiPointer<RE::NiNode>* a_root, void* a_processData)
+	{
+		BodyRootBuilderHook(a_base, a_root, a_processData);
+		g_vrProbeBuiltRootSlot = a_root;
+	}
+
+	void VRBodyAttachProbe(RE::TESNPC* a_base, RE::Actor* a_actor, RE::NiPointer<RE::NiNode>* a_root)
+	{
+		static std::atomic_bool loggedNPC{ false };
+		static std::atomic_bool loggedPlayer{ false };
+		static std::atomic_bool loggedPlayerPair{ false };
+		const auto actorID = a_actor ? a_actor->GetFormID() : 0;
+		const bool isPlayer = actorID == 0x14;
+		const bool rootMatched = a_root && a_root == g_vrProbeBuiltRootSlot;
+		g_vrProbeBuiltRootSlot = nullptr;
+		BodyAttachHook(a_base, a_actor, a_root);
+		if (!(isPlayer ? loggedPlayer : loggedNPC).exchange(true)) {
+			SKSE::log::info("VR body probe: attach returned for {} actor {:08X}; matching build={}",
+				isPlayer ? "player" : "non-player", actorID, rootMatched);
+		}
+		if (isPlayer && rootMatched && !loggedPlayerPair.exchange(true)) {
+			SKSE::log::info("VR body probe: build and attach both returned for player actor {:08X}", actorID);
+		}
+	}
+
+	void InstallVRBodyProbes()
+	{
+		const auto& module = REL::Module::get();
+		if (module.version() != REL::Version{ 1, 4, 15, 0 }) {
+			SKSE::log::warn("VR body probe skipped: unexpected executable version");
+			return;
+		}
+
+		const auto base = module.base();
+		const auto text = module.segment(REL::Segment::textx);
+		const auto rootSite = base + 0x65A34B;
+		const auto attachSite = base + 0x65A35E;
+		const auto rootTarget = base + 0x373740;
+		const auto attachTarget = base + 0x373880;
+		// Check both calls and the instructions passing the same root slot between them.
+		constexpr std::array<std::uint8_t, 24> expected{
+			0xE8, 0xF0, 0x93, 0xD1, 0xFF, 0x4C, 0x8D, 0x84, 0x24, 0x88, 0x00, 0x00,
+			0x00, 0x48, 0x8B, 0xD6, 0x48, 0x8B, 0xCF, 0xE8, 0x1D, 0x95, 0xD1, 0xFF
+		};
+		const auto insideText = [&](std::uintptr_t a_address, std::size_t a_size) {
+			return a_address >= text.address() && a_size <= text.size() &&
+			       a_address - text.address() <= text.size() - a_size;
+		};
+		if (!insideText(rootSite, expected.size()) || !insideText(rootTarget, 1) || !insideText(attachTarget, 1) ||
+			std::memcmp(reinterpret_cast<const void*>(rootSite), expected.data(), expected.size()) != 0) {
+			SKSE::log::warn("VR body probe skipped: live code bytes did not match");
+			InspectVRBodyCalls();
+			return;
+		}
+
+		try {
+			if (!g_originalFaceBuilder) {
+				SKSE::AllocTrampoline(128);
+			}
+			g_originalBodyRootBuilder = reinterpret_cast<BodyRootBuilder_t>(rootTarget);
+			g_originalBodyAttach = reinterpret_cast<BodyAttach_t>(attachTarget);
+			auto& trampoline = SKSE::GetTrampoline();
+			trampoline.write_call<5>(rootSite, VRBodyRootProbe);
+			trampoline.write_call<5>(attachSite, VRBodyAttachProbe);
+			g_hooksInstalled.store(g_vrFaceInstalled);
+			SKSE::log::info("VR body hooks installed; appearance copying {}", g_vrFaceInstalled ? "ready" : "disabled (face hook unavailable)");
+		} catch (const std::exception& error) {
+			SKSE::log::error("Could not finish installing VR body probes: {}", error.what());
+		}
+	}
+
 	[[nodiscard]] bool InstallHooks()
 	{
 		if (g_hooksInstalled.load()) {
 			return true;
 		}
-		if (REL::Module::get().version() != SKSE::RUNTIME_SSE_1_6_1170) {
+		if (REL::Module::get().version() != REL::Version{ 1, 6, 1170, 0 }) {
 			SKSE::log::critical("Unsupported runtime {}; this build requires 1.6.1170.0", REL::Module::get().version().string());
 			return false;
 		}
@@ -564,11 +775,11 @@ namespace CCA
 			SKSE::AllocTrampoline(128);
 			auto& trampoline = SKSE::GetTrampoline();
 			g_originalFaceBuilder = reinterpret_cast<FaceBuilder_t>(
-				trampoline.write_call<5>(hooks[0].site, FaceBuilderHook, true));
+				trampoline.write_call<5>(hooks[0].site, FaceBuilderHook));
 			g_originalBodyRootBuilder = reinterpret_cast<BodyRootBuilder_t>(
-				trampoline.write_call<5>(hooks[1].site, BodyRootBuilderHook, true));
+				trampoline.write_call<5>(hooks[1].site, BodyRootBuilderHook));
 			g_originalBodyAttach = reinterpret_cast<BodyAttach_t>(
-				trampoline.write_call<5>(hooks[2].site, BodyAttachHook, true));
+				trampoline.write_call<5>(hooks[2].site, BodyAttachHook));
 		} catch (const std::exception& error) {
 			SKSE::log::critical("Failed while writing appearance hooks: {}", error.what());
 			return false;
@@ -616,6 +827,10 @@ namespace CCA
 			return { false, "the original player scale/weight snapshot is invalid" };
 		}
 
+		if (!SetActorScale(player, a_sourceEffectiveScale / playerBase->GetHeight())) {
+			return { false, "the player has no active AI process to update scale" };
+		}
+
 		g_state = {
 			.active = true,
 			.playerBase = playerBase,
@@ -626,7 +841,6 @@ namespace CCA
 		};
 
 		playerBase->weight = a_sourceBase->weight;
-		player->SetScale(a_sourceEffectiveScale / playerBase->GetHeight());
 		player->DoReset3D(true);
 		const auto transforms = CopySkeletonTransforms(player, sourceRace, a_sourceBase->GetSex());
 		if (!transforms.warning.empty()) {
@@ -669,10 +883,14 @@ namespace CCA
 			return { false, "the player base height is invalid; state was left active" };
 		}
 
+		if (!SetActorScale(player, original.effectiveScale / height)) {
+			return { false, "the player has no active AI process to restore scale" };
+		}
+
 		g_state = {};  // Disable donor hooks before rebuilding the normal player.
 		playerBase->weight = original.weight;
-		player->SetScale(original.effectiveScale / height);
 		player->DoReset3D(true);
+
 		SKSE::log::info("Reverted copied appearance; restored scale {} and weight {}", original.effectiveScale, original.weight);
 		return { true, "restored the player's original appearance, scale, and weight" };
 	}
@@ -685,7 +903,7 @@ namespace CCA
 			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 				const auto height = g_state.playerBase->GetHeight();
 				if (IsFiniteInRange(height, 0.05F, 20.0F) && IsFiniteInRange(g_state.original.effectiveScale, 0.05F, 20.0F)) {
-					player->SetScale(g_state.original.effectiveScale / height);
+					(void)SetActorScale(player, g_state.original.effectiveScale / height);
 				}
 			}
 		}
@@ -754,6 +972,290 @@ namespace CCA
 		} else {
 			ConsolePrint("Mirrorborn: the SKSE task interface is unavailable.");
 		}
+	}
+
+	struct MCMDonor
+	{
+		RE::ActorHandle actor;
+		std::string name;
+		std::string reason;
+		float distanceSquared;
+		RE::FormID baseID{ 0 };
+		std::string plugin{};
+		bool exactMatch{ false };
+	};
+
+	constexpr float kMCMRadius = 2000.0F;
+	std::mutex g_mcmLock;
+	std::vector<MCMDonor> g_mcmDonors;
+	bool g_mcmReady = false;
+	constexpr std::size_t kRecentPresetLimit = 10;
+	constexpr std::uint32_t kRecentPresetRecord = 0x4D524248;  // MRBH
+	constexpr std::uint32_t kRecentPresetVersion = 1;
+	std::vector<RE::FormID> g_recentPresets;
+
+	void RememberPreset(RE::FormID a_id)
+	{
+		if (a_id == 0) {
+			return;
+		}
+		std::scoped_lock lock{ g_mcmLock };
+		std::erase(g_recentPresets, a_id);
+		g_recentPresets.insert(g_recentPresets.begin(), a_id);
+		if (g_recentPresets.size() > kRecentPresetLimit) {
+			g_recentPresets.pop_back();
+		}
+	}
+
+	void ClearMCMHistory()
+	{
+		std::scoped_lock lock{ g_mcmLock };
+		g_recentPresets.clear();
+		g_mcmDonors.clear();
+		g_mcmReady = false;
+	}
+
+	std::string MCMActorName(RE::Actor& a_actor)
+	{
+		if (const auto* name = a_actor.GetDisplayFullName(); name && *name) {
+			return name;
+		}
+		if (const auto* base = a_actor.GetActorBase()) {
+			if (const auto* name = base->GetName(); name && *name) {
+				return name;
+			}
+		}
+		return "Unnamed character";
+	}
+
+	bool IsNearbyMCMActor(RE::PlayerCharacter* a_player, RE::Actor* a_actor)
+	{
+		if (!a_player || !a_actor || a_actor == a_player || !a_actor->Is3DLoaded() || a_actor->IsDisabled() || a_actor->IsDead()) {
+			return false;
+		}
+		return (a_player->GetPosition() - a_actor->GetPosition()).SqrLength() <= kMCMRadius * kMCMRadius;
+	}
+
+	std::string FoldMCMName(std::string_view a_name)
+	{
+		std::string result{ a_name };
+		std::ranges::transform(result, result.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+		return result;
+	}
+
+	void QueueMCMDonors(std::string a_query, bool a_recent = false)
+	{
+		{
+			std::scoped_lock lock{ g_mcmLock };
+			g_mcmReady = false;
+			g_mcmDonors.clear();
+		}
+		auto* tasks = SKSE::GetTaskInterface();
+		if (!tasks) {
+			return;
+		}
+		tasks->AddTask([query = std::move(a_query), a_recent] {
+			std::vector<MCMDonor> donors;
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			if (player && a_recent) {
+				std::vector<RE::FormID> recent;
+				{
+					std::scoped_lock lock{ g_mcmLock };
+					recent = g_recentPresets;
+				}
+				for (const auto id : recent) {
+					if (auto* base = RE::TESForm::LookupByID<RE::TESNPC>(id)) {
+						const auto reason = ValidateCompatibility(player, player->GetActorBase(), nullptr, base, base->race, base->GetHeight());
+						const auto* file = base->GetFile(0);
+						const auto* name = base->GetName();
+						donors.push_back({ {}, name && *name ? name : "Unnamed character", reason.value_or(""),
+							0.0F, id, file ? std::string{ file->GetFilename() } : std::string{} });
+					}
+				}
+			} else if (player && !query.empty()) {
+				if (auto* data = RE::TESDataHandler::GetSingleton()) {
+					auto* playerBase = player->GetActorBase();
+					for (auto* base : data->GetFormArray<RE::TESNPC>()) {
+						if (!base || base == playerBase || base->IsPlayer() || base->IsDeleted() || base->IsDynamicForm()) {
+							continue;
+						}
+						const auto* name = base->GetName();
+						if (!name || !*name) {
+							continue;
+						}
+						const auto folded = FoldMCMName(name);
+						if (!folded.contains(query)) {
+							continue;
+						}
+						const auto reason = ValidateCompatibility(player, playerBase, nullptr, base, base->race, base->GetHeight());
+						const auto* file = base->GetFile(0);
+						donors.push_back({ {}, name, reason.value_or(""), 0.0F, base->GetFormID(),
+							file ? std::string{ file->GetFilename() } : std::string{}, folded == query });
+					}
+				}
+			} else if (auto* processLists = RE::ProcessLists::GetSingleton(); !a_recent && player && processLists) {
+				const auto position = player->GetPosition();
+				for (const auto& handle : processLists->highActorHandles) {
+					const auto actor = handle.get();
+					if (!IsNearbyMCMActor(player, actor.get())) {
+						continue;
+					}
+					auto* base = actor->GetActorBase();
+					auto reason = ValidateCompatibility(player, player->GetActorBase(), actor.get(), base, base ? base->race : nullptr, actor->GetScale());
+					donors.push_back({ handle, MCMActorName(*actor), reason.value_or(""),
+						(position - actor->GetPosition()).SqrLength() });
+				}
+			}
+			if (!a_recent) {
+				std::ranges::sort(donors, [&](const auto& a, const auto& b) {
+					if (a.reason.empty() != b.reason.empty()) {
+						return a.reason.empty();
+					}
+					if (query.empty()) {
+						return a.distanceSquared < b.distanceSquared;
+					}
+					if (a.exactMatch != b.exactMatch) {
+						return a.exactMatch;
+					}
+					return std::tie(a.name, a.plugin, a.baseID) < std::tie(b.name, b.plugin, b.baseID);
+				});
+			}
+			if (donors.size() > 40) {
+				donors.resize(40);
+			}
+			std::scoped_lock lock{ g_mcmLock };
+			g_mcmDonors = std::move(donors);
+			g_mcmReady = true;
+		});
+	}
+
+	void RefreshMCMDonors(RE::StaticFunctionTag*)
+	{
+		QueueMCMDonors({});
+	}
+
+	void RefreshMCMRecent(RE::StaticFunctionTag*)
+	{
+		QueueMCMDonors({}, true);
+	}
+
+	void SearchMCMDonors(RE::StaticFunctionTag*, std::string a_query)
+	{
+		const auto first = a_query.find_first_not_of(" \t");
+		const auto last = a_query.find_last_not_of(" \t");
+		if (first == std::string::npos || last - first < 1) {
+			std::scoped_lock lock{ g_mcmLock };
+			g_mcmDonors.clear();
+			g_mcmReady = true;
+			return;
+		}
+		QueueMCMDonors(FoldMCMName(std::string_view{ a_query }.substr(first, last - first + 1)));
+	}
+
+	std::int32_t MCMDonorCount(RE::StaticFunctionTag*)
+	{
+		std::scoped_lock lock{ g_mcmLock };
+		return g_mcmReady ? static_cast<std::int32_t>(g_mcmDonors.size()) : -1;
+	}
+
+	std::string MCMDonorName(RE::StaticFunctionTag*, std::uint32_t a_index)
+	{
+		std::scoped_lock lock{ g_mcmLock };
+		return a_index < g_mcmDonors.size() ? g_mcmDonors[a_index].name : "";
+	}
+
+	std::string MCMDonorReason(RE::StaticFunctionTag*, std::uint32_t a_index)
+	{
+		std::scoped_lock lock{ g_mcmLock };
+		return a_index < g_mcmDonors.size() ? g_mcmDonors[a_index].reason : "Unavailable";
+	}
+
+	std::string MCMDonorPlugin(RE::StaticFunctionTag*, std::uint32_t a_index)
+	{
+		std::scoped_lock lock{ g_mcmLock };
+		return a_index < g_mcmDonors.size() ? g_mcmDonors[a_index].plugin : "";
+	}
+
+	bool MCMHasCopy(RE::StaticFunctionTag*)
+	{
+		std::scoped_lock lock{ g_stateLock };
+		return g_state.active;
+	}
+
+	bool MCMSelectDonor(RE::StaticFunctionTag*, std::uint32_t a_index)
+	{
+		RE::ActorHandle handle;
+		RE::FormID baseID = 0;
+		{
+			std::scoped_lock lock{ g_mcmLock };
+			if (a_index >= g_mcmDonors.size() || !g_mcmDonors[a_index].reason.empty()) {
+				return false;
+			}
+			handle = g_mcmDonors[a_index].actor;
+			baseID = g_mcmDonors[a_index].baseID;
+		}
+		if (auto* tasks = SKSE::GetTaskInterface()) {
+			tasks->AddTask([handle, baseID] {
+				if (baseID != 0) {
+					auto* base = RE::TESForm::LookupByID<RE::TESNPC>(baseID);
+					if (!base) {
+						ConsolePrint("Mirrorborn: the selected NPC record is unavailable.");
+						return;
+					}
+					const auto result = ApplyAppearance(nullptr, base, base->GetHeight());
+					ConsolePrint("Mirrorborn: {}", result.message);
+					if (result.success) {
+						RememberPreset(baseID);
+						const auto notification = std::format("Mirrorborn: Copied {}'s appearance", FormName(base));
+						RE::DebugNotification(notification.c_str());
+					}
+					return;
+				}
+				const auto actor = handle.get();
+				if (!IsNearbyMCMActor(RE::PlayerCharacter::GetSingleton(), actor.get())) {
+					ConsolePrint("Mirrorborn: the selected NPC is no longer nearby.");
+					return;
+				}
+				const auto name = MCMActorName(*actor);
+				auto* base = actor->GetActorBase();
+				const auto result = ApplyAppearance(actor.get(), base, actor->GetScale());
+				ConsolePrint("Mirrorborn: {}", result.message);
+				if (result.success) {
+					RememberPreset(base->GetFormID());
+					const auto notification = std::format("Mirrorborn: Copied {}'s appearance", name);
+					RE::DebugNotification(notification.c_str());
+				}
+			});
+			return true;
+		}
+		return false;
+	}
+
+	void MCMRevert(RE::StaticFunctionTag*)
+	{
+		QueueRevert();
+	}
+
+	bool MCMIsVR(RE::StaticFunctionTag*)
+	{
+		return REL::Module::IsVR();
+	}
+
+	bool RegisterMCMPapyrus(RE::BSScript::IVirtualMachine* a_vm)
+	{
+		constexpr auto script = "MirrorbornNative";
+		a_vm->RegisterFunction("IsVR", script, MCMIsVR);
+		a_vm->RegisterFunction("RefreshDonors", script, RefreshMCMDonors);
+		a_vm->RegisterFunction("SearchDonors", script, SearchMCMDonors);
+		a_vm->RegisterFunction("RefreshRecent", script, RefreshMCMRecent);
+		a_vm->RegisterFunction("DonorPlugin", script, MCMDonorPlugin);
+		a_vm->RegisterFunction("DonorCount", script, MCMDonorCount);
+		a_vm->RegisterFunction("DonorName", script, MCMDonorName);
+		a_vm->RegisterFunction("DonorReason", script, MCMDonorReason);
+		a_vm->RegisterFunction("HasCopy", script, MCMHasCopy);
+		a_vm->RegisterFunction("SelectDonor", script, MCMSelectDonor);
+		a_vm->RegisterFunction("Revert", script, MCMRevert);
+		return true;
 	}
 
 	bool CopyCommand(RE::TESObjectREFR* a_ref, const char* a_argument)
@@ -843,6 +1345,16 @@ namespace CCA
 
 	void SaveCallback(SKSE::SerializationInterface* a_intfc)
 	{
+		{
+			std::scoped_lock lock{ g_mcmLock };
+			if (!g_recentPresets.empty()) {
+				std::array<RE::FormID, kRecentPresetLimit> record{};
+				std::ranges::copy(g_recentPresets, record.begin());
+				if (!a_intfc->WriteRecord(kRecentPresetRecord, kRecentPresetVersion, record)) {
+					SKSE::log::error("Failed to serialize recent presets");
+				}
+			}
+		}
 		std::scoped_lock lock{ g_stateLock };
 		if (!g_state.active || !g_state.sourceBase || !g_state.sourceRace) {
 			return;
@@ -873,13 +1385,39 @@ namespace CCA
 		}
 	}
 
+	void ReadMCMHistoryRecord(SKSE::SerializationInterface* a_intfc, std::uint32_t a_version,
+		std::uint32_t a_length, std::vector<RE::FormID>& a_recent)
+	{
+		std::array<RE::FormID, kRecentPresetLimit> record{};
+		if (a_version != kRecentPresetVersion || a_length != sizeof(record)) {
+			SkipRecord(a_intfc, a_length);
+			return;
+		}
+		if (a_intfc->ReadRecordData(record) != sizeof(record)) {
+			return;
+		}
+		a_recent.clear();
+		for (const auto id : record) {
+			RE::FormID resolved = 0;
+			if (id && a_intfc->ResolveFormID(id, resolved) && resolved && !std::ranges::contains(a_recent, resolved)) {
+				a_recent.push_back(resolved);
+			}
+		}
+	}
+
 	void LoadCallback(SKSE::SerializationInterface* a_intfc)
 	{
+		const bool isVR = REL::Module::IsVR();
+		std::vector<RE::FormID> recent;
 		PendingState loaded;
 		std::uint32_t type = 0;
 		std::uint32_t version = 0;
 		std::uint32_t length = 0;
 		while (a_intfc->GetNextRecordInfo(type, version, length)) {
+			if (type == kRecentPresetRecord) {
+				ReadMCMHistoryRecord(a_intfc, version, length, recent);
+				continue;
+			}
 			if (type != kAppearanceRecord) {
 				SkipRecord(a_intfc, length);
 				continue;
@@ -892,7 +1430,7 @@ namespace CCA
 					SKSE::log::error("Appearance serialization record was truncated");
 					continue;
 				}
-			} else if (version == 3 && length == sizeof(SerializedAppearanceV3)) {
+			} else if (!isVR && version == 3 && length == sizeof(SerializedAppearanceV3)) {
 				SerializedAppearanceV3 oldData;
 				if (a_intfc->ReadRecordData(oldData) != sizeof(oldData)) {
 					SKSE::log::error("Version 3 appearance serialization record was truncated");
@@ -950,6 +1488,12 @@ namespace CCA
 			};
 		}
 
+		{
+			std::scoped_lock lock{ g_mcmLock };
+			g_recentPresets = std::move(recent);
+			g_mcmDonors.clear();
+			g_mcmReady = false;
+		}
 		std::scoped_lock lock{ g_stateLock };
 		g_pending = loaded;
 		if (loaded.present) {
@@ -959,6 +1503,7 @@ namespace CCA
 
 	void RevertCallback(SKSE::SerializationInterface*)
 	{
+		ClearMCMHistory();
 		RestoreFieldsAndClearStateForTransition();
 	}
 
@@ -973,6 +1518,10 @@ namespace CCA
 		if (!pending.present) {
 			return;
 		}
+		if (REL::Module::IsVR() && !g_hooksInstalled.load()) {
+			SKSE::log::warn("Skipping saved VR appearance: appearance hooks are disabled");
+			return;
+		}
 
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		auto* playerBase = player ? player->GetActorBase() : nullptr;
@@ -983,6 +1532,8 @@ namespace CCA
 		const auto result = ApplyAppearance(nullptr, pending.sourceBase, pending.sourceEffectiveScale, pending.original);
 		if (!result.success) {
 			SKSE::log::error("Could not reapply saved appearance: {}", result.message);
+		} else if (REL::Module::IsVR()) {
+			SKSE::log::info("Restored saved VR appearance: {}", result.message);
 		}
 	}
 
@@ -1002,11 +1553,19 @@ namespace CCA
 		}
 		switch (a_message->type) {
 		case SKSE::MessagingInterface::kPostPostLoad:
-			(void)TryRegisterRaceMenuCommand();
+			if (!REL::Module::IsVR()) {
+				(void)TryRegisterRaceMenuCommand();
+			}
 			break;
 		case SKSE::MessagingInterface::kDataLoaded:
-			(void)InstallHooks();
-			(void)TryRegisterRaceMenuCommand();
+			if (REL::Module::IsVR()) {
+				InstallVRFaceProbe();
+				InstallVRBodyProbes();
+
+			} else {
+				(void)InstallHooks();
+				(void)TryRegisterRaceMenuCommand();
+			}
 			break;
 		case SKSE::MessagingInterface::kPreLoadGame:
 		case SKSE::MessagingInterface::kNewGame:
@@ -1026,28 +1585,52 @@ SKSEPluginInfo(
 	.Name = "Mirrorborn",
 	.Author = "Mirrorborn project",
 	.StructCompatibility = SKSE::StructCompatibility::Dependent,
-	.RuntimeCompatibility = {
-		SKSE::RUNTIME_SSE_1_6_1170,
-		REL::Version{}, REL::Version{}, REL::Version{}, REL::Version{}, REL::Version{},
-		REL::Version{}, REL::Version{}, REL::Version{}, REL::Version{}, REL::Version{},
-		REL::Version{}, REL::Version{}, REL::Version{}, REL::Version{}, REL::Version{} })
+	.RuntimeCompatibility = { REL::Version{ 1, 6, 1170, 0 }, REL::Version{ 1, 4, 15, 1 } })
 
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
-	SKSE::Init(a_skse);
-	spdlog::set_level(spdlog::level::info);
-	spdlog::flush_on(spdlog::level::warn);
-
-	if (a_skse->RuntimeVersion() != SKSE::RUNTIME_SSE_1_6_1170) {
-		SKSE::log::critical("Mirrorborn 1.0.0 only supports Skyrim 1.6.1170.0");
+	if (!a_skse || a_skse->IsEditor()) {
 		return false;
 	}
+	const auto runtime = a_skse->RuntimeVersion();
+	const bool is_ae = runtime == REL::Version{ 1, 6, 1170, 0 };
+	const bool is_vr = runtime == REL::Version{ 1, 4, 15, 1 };
+	if (!is_ae && !is_vr) {
+		OutputDebugStringA("Mirrorborn supports only Skyrim AE 1.6.1170.0 and SKSEVR runtime 1.4.15.1\n");
+		return false;
+	}
+	try {
+		CCA::InitializeLogger();
+	} catch (const std::exception& e) {
+		OutputDebugStringA(e.what());
+		OutputDebugStringA("\n");
+	}
+	if (is_vr) {
+		constexpr auto kVRAddressLibrary = "Data/SKSE/Plugins/version-1-4-15-0.csv";
+		std::error_code ec;
+		if (!std::filesystem::is_regular_file(kVRAddressLibrary, ec)) {
+			const auto message = std::format(
+				"Mirrorborn VR requires VR Address Library at {} ({})",
+				kVRAddressLibrary,
+				ec ? ec.message() : "not a regular file");
+			SKSE::log::critical("{}", message);
+			OutputDebugStringA(message.c_str());
+			OutputDebugStringA("\n");
+			return false;
+		}
+	}
+	SKSE::Init(a_skse);
 	const auto* serialization = SKSE::GetSerializationInterface();
 	const auto* messaging = SKSE::GetMessagingInterface();
 	const auto* tasks = SKSE::GetTaskInterface();
 	if (!serialization || !messaging || !tasks) {
 		SKSE::log::critical("A required SKSE interface is unavailable");
 		return false;
+	}
+
+	const auto* papyrus = SKSE::GetPapyrusInterface();
+	if (!papyrus || !papyrus->Register(CCA::RegisterMCMPapyrus)) {
+		SKSE::log::error("Could not register Mirrorborn's MCM functions");
 	}
 
 	serialization->SetUniqueID(CCA::kSerializationID);

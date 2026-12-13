@@ -38,8 +38,8 @@ target("Mirrorborn", function()
     set_objectdir("build/$(mode)/obj")
 
     on_config(function(target)
-        if has_config("skyrim_se") or not has_config("skyrim_ae") or has_config("skyrim_vr") then
-            raise("Mirrorborn 1.0.0 is intentionally AE 1.6.1170-only. Configure with --skyrim_se=n --skyrim_ae=y --skyrim_vr=n")
+        if has_config("skyrim_se") or not has_config("skyrim_ae") or not has_config("skyrim_vr") then
+            raise("Mirrorborn supports one universal AE/VR DLL; configure with --skyrim_se=n --skyrim_ae=y --skyrim_vr=y")
         end
     end)
 end)

@@ -1,3 +1,6 @@
+# Local development notes
+/docs/
+
 # Build outputs and intermediates
 build/
 bin/
@@ -16,6 +19,8 @@ dist/
 # xmake build artifacts
 .xmake/
 *.xmake
+
+dist/
 
 # Visual Studio / IDE metadata
 .vs/
