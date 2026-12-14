@@ -11,6 +11,7 @@ add_rules("mode.release", "mode.releasedbg")
 
 includes("lib/commonlibsse-ng")
 
+
 target("Mirrorborn", function()
     set_kind("shared")
     set_filename("Mirrorborn.dll")
@@ -26,6 +27,7 @@ target("Mirrorborn", function()
     set_pcxxheader("src/pch.h")
 
     add_defines("NOMINMAX", "WIN32_LEAN_AND_MEAN")
+
     add_cxxflags(
         "cl::/MP",
         "cl::/permissive-",

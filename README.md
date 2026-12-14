@@ -49,13 +49,14 @@ If you prefer the original console commands, use **RaceMenu 0.4.20+**. Select an
 ## Build from source
 
 - `just build` builds the DLL at `build/release/bin/Mirrorborn.dll`. Requires Visual Studio 2022, `just`, and xmake 3.0.0 or later.
-- `just dist` builds the complete AE/VR bundle in `dist`. It also requires Node.js, Caprica, and Papyrus imports for SkyUI (including its text-input API), Skyrim, and VR Keyboard. The default paths are `build/caprica/Caprica.exe` and `build/skyui`.
+- `just dist` builds the complete AE/VR bundle in `dist`. It also requires Node.js, Caprica, and Papyrus imports for SkyUI (including its text-input API), Skyrim, and VR Keyboard. The default paths are `build/caprica/Caprica.exe` and `build/papyrus-imports`. You can set `MIRRORBORN_CAPRICA` and `MIRRORBORN_PAPYRUS_IMPORTS` in the local, ignored `build/dist.env` file.
 
 To use a different compiler or import directory, pass the compiler path followed by a semicolon-separated list of import directories:
 
 ```powershell
 just dist 'C:/Tools/Caprica.exe' 'C:/Papyrus/SkyUI-VR;C:/Papyrus/Skyrim;C:/Papyrus/VRKeyboard'
 ```
+
 
 ## Credits
 

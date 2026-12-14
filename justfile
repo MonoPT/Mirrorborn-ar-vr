@@ -1,4 +1,5 @@
 set shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
+set dotenv-path := "build/dist.env"
 
 clang_format := "C:/Program Files/LLVM/bin/clang-format.exe"
 
@@ -15,8 +16,8 @@ build: configure
     xmake build Mirrorborn
 
 # Build the installable AE/VR bundle: DLL, MCM plugin, Papyrus scripts, and quest SEQ.
-dist caprica="build/caprica/Caprica.exe" papyrus_imports="build/skyui": build
-    $ErrorActionPreference = 'Stop'; $compiler = (Resolve-Path -LiteralPath '{{caprica}}').Path; $imports = (('{{papyrus_imports}}' -split ';') | ForEach-Object { (Resolve-Path -LiteralPath $_).Path }) -join ';'; & $compiler -g skyrim -f scripts/papyrus/skyrim.flg -i $imports -o build scripts/papyrus; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+dist caprica=env_var_or_default("MIRRORBORN_CAPRICA", "build/caprica/Caprica.exe") papyrus_imports=env_var_or_default("MIRRORBORN_PAPYRUS_IMPORTS", "build/papyrus-imports"): build
+    $ErrorActionPreference = 'Stop'; $compiler = (Resolve-Path -LiteralPath '{{caprica}}').Path; $imports = (('{{papyrus_imports}}' -split ';') | ForEach-Object { (Resolve-Path -LiteralPath $_).Path }) -join ';'; & $compiler --ignorecwd -g skyrim -f scripts/papyrus/skyrim.flg -i $imports -o build scripts/papyrus; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     if (Test-Path "build/dist-stage") { Remove-Item -LiteralPath "build/dist-stage" -Recurse -Force -ErrorAction Stop }
     node scripts/package-mcm.cjs build/release/bin/Mirrorborn.dll build build/dist-stage
     $ErrorActionPreference = 'Stop'; if (Test-Path "dist") { Remove-Item -LiteralPath "dist" -Recurse -Force }; Move-Item -LiteralPath "build/dist-stage" -Destination "dist"
