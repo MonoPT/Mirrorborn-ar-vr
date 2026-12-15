@@ -18,7 +18,9 @@ Copy an NPC’s appearance onto your character in **Skyrim AE or VR**, then swit
 - **SkyUI VR** and its requirements
 - [**VR Keyboard**](https://www.nexusmods.com/skyrimspecialedition/mods/64319) — required for **Search by name** only. Nearby characters and Recent presets work without it.
 
-RaceMenu is not required on VR.
+RaceMenu is not required on VR. When `skeevr.dll` is loaded, Mirrorborn automatically defers copy, revert and load reapply until SKSEVR releases its task-queue lock. This experimental workaround targets a freeze with parallel morphing. Mirrorborn requests keep their order, but other plugins' queued tasks can now finish before the rebuild, especially when loading a save.
+
+The workaround checks the VR runtime and both dispatch paths before redirecting SkyrimVR.exe's `ReleaseSemaphore` import in memory. It does not patch SKSEVR or change RaceMenu settings. If verification fails, Mirrorborn logs the failure and skips the affected operation rather than rebuilding under the lock. Look for `RaceMenu post-dispatch workaround enabled` and `running post-dispatch` in `Mirrorborn.log`.
 
 1. Install the entire bundle (`dist` if you built it yourself) as one mod in your mod manager.
 2. Enable `MirrorbornMCM.esp` and load it after `SkyUI_SE.esp`.

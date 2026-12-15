@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "VRDispatch.h"
 
 #include <Windows.h>
 #include <filesystem>
@@ -14,6 +15,7 @@ namespace CCA
 	constexpr std::uint32_t kAppearanceRecord = 0x4D524150;     // MRAP
 	constexpr std::uint32_t kAppearanceVersion = 4;
 	constexpr std::size_t kTraversalLimit = 4096;
+	std::uint32_t g_skseVersion{};
 
 	void InitializeLogger()
 	{
@@ -25,6 +27,7 @@ namespace CCA
 		std::filesystem::create_directories(*log_directory);
 		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*log_directory / "Mirrorborn.log").string(), true);
 		auto logger = std::make_shared<spdlog::logger>("Mirrorborn", std::move(sink));
+		logger->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%l] [thread %t] %v");
 		spdlog::set_default_logger(std::move(logger));
 		spdlog::set_level(spdlog::level::info);
 		spdlog::flush_on(spdlog::level::info);
@@ -436,12 +439,15 @@ namespace CCA
 
 		RE::NiPointer<RE::NiNode> sourceRoot;
 		const RE::BSModelDB::DBTraits::ArgsType args{};
+		SKSE::log::info("Diagnostic: demanding donor skeleton {}", modelPath);
 		const auto error = RE::BSModelDB::Demand(modelPath, sourceRoot, args);
+		SKSE::log::info("Diagnostic: donor skeleton demand returned {}", std::to_underlying(error));
 		if (error != RE::BSResource::ErrorCode::kNone || !sourceRoot) {
 			result.warning = std::format("could not load donor skeleton '{}' (error {})", modelPath, std::to_underlying(error));
 			return result;
 		}
 
+		SKSE::log::info("Diagnostic: copying donor skeleton transforms");
 		std::array<RE::NiAVObject*, 2> targets{ a_player->Get3D(true), a_player->Get3D(false) };
 		std::vector<RE::NiAVObject*> stack;
 		stack.reserve(256);
@@ -487,14 +493,24 @@ namespace CCA
 				target->UpdateWorldData(std::addressof(update));
 			}
 		}
+		SKSE::log::info("Diagnostic: skeleton transform copy completed (1P={}, 3P={})", result.firstPersonMatches, result.thirdPersonMatches);
 		return result;
 	}
 
 	void FaceBuilderHook(RE::TESNPC* a_base, RE::Actor* a_actor)
 	{
 		const bool isPlayer = a_actor == RE::PlayerCharacter::GetSingleton();
+		if (isPlayer) {
+			SKSE::log::info("Diagnostic: player face hook waiting for donor context");
+		}
 		ScopedDonorContext context{ isPlayer };
+		if (isPlayer) {
+			SKSE::log::info("Diagnostic: player face builder entering (copy={})", context.Enabled());
+		}
 		g_originalFaceBuilder(context.Enabled() ? context.SourceBase() : a_base, a_actor);
+		if (isPlayer) {
+			SKSE::log::info("Diagnostic: player face builder returned");
+		}
 	}
 
 	void BodyRootBuilderHook(RE::TESNPC* a_base, RE::NiPointer<RE::NiNode>* a_root, void* a_processData)
@@ -505,23 +521,41 @@ namespace CCA
 			isPlayerBase = g_state.active && a_base == g_state.playerBase;
 		}
 		ScopedDonorContext context{ isPlayerBase };
+		if (isPlayerBase) {
+			SKSE::log::info("Diagnostic: player body root builder entering (copy={})", context.Enabled());
+		}
 		g_originalBodyRootBuilder(context.Enabled() ? context.SourceBase() : a_base, a_root, a_processData);
+		if (isPlayerBase) {
+			SKSE::log::info("Diagnostic: player body root builder returned");
+		}
 	}
 
 	void BodyAttachHook(RE::TESNPC* a_base, RE::Actor* a_actor, RE::NiPointer<RE::NiNode>* a_root)
 	{
 		const bool isPlayer = a_actor == RE::PlayerCharacter::GetSingleton();
+		if (isPlayer) {
+			SKSE::log::info("Diagnostic: player body attach hook waiting for donor context");
+		}
 		ScopedDonorContext context{ isPlayer };
+		if (isPlayer) {
+			SKSE::log::info("Diagnostic: player body attach entered (copy={})", context.Enabled());
+		}
 		if (context.Enabled()) {
+			SKSE::log::info("Diagnostic: checking conflicting armor nodes");
 			const auto stripped = StripConflictingArmorNodes(a_actor, a_root ? a_root->get() : nullptr);
 			if (stripped > 0) {
 				SKSE::log::debug("Removed {} conflicting armor root node(s) during player rebuild", stripped);
 			}
+			SKSE::log::info("Diagnostic: calling donor body attach (stripped={})", stripped);
 			ScopedPlayerFormIDSpoof spoof{ a_actor };
 			g_originalBodyAttach(context.SourceBase(), a_actor, a_root);
+			SKSE::log::info("Diagnostic: donor body attach returned");
 			return;
 		}
 		g_originalBodyAttach(a_base, a_actor, a_root);
+		if (isPlayer) {
+			SKSE::log::info("Diagnostic: normal player body attach returned");
+		}
 	}
 
 	struct HookSpec
@@ -800,7 +834,10 @@ namespace CCA
 		float a_sourceEffectiveScale,
 		std::optional<OriginalMetrics> a_loadedOriginal = std::nullopt)
 	{
+		SKSE::log::info("Diagnostic: apply requested (donor={:08X}, live={}, load={}, OBody.dll loaded={}); waiting for state lock",
+			a_sourceBase ? a_sourceBase->GetFormID() : 0, a_sourceActor != nullptr, a_loadedOriginal.has_value(), GetModuleHandleA("OBody.dll") != nullptr);
 		std::unique_lock lock{ g_stateLock };
+		SKSE::log::info("Diagnostic: apply acquired state lock");
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		auto* playerBase = player ? player->GetActorBase() : nullptr;
 		auto* sourceRace = a_sourceBase ? a_sourceBase->race : nullptr;
@@ -827,6 +864,12 @@ namespace CCA
 			return { false, "the original player scale/weight snapshot is invalid" };
 		}
 
+		if (auto* changes = player->GetInventoryChanges(false)) {
+			SKSE::log::info("Diagnostic: player worn slot mask={:08X}", changes->GetWornMask());
+		} else {
+			SKSE::log::info("Diagnostic: player inventory changes unavailable; worn mask unknown");
+		}
+		SKSE::log::info("Diagnostic: applying donor scale and weight ({} -> {})", playerBase->weight, a_sourceBase->weight);
 		if (!SetActorScale(player, a_sourceEffectiveScale / playerBase->GetHeight())) {
 			return { false, "the player has no active AI process to update scale" };
 		}
@@ -841,7 +884,9 @@ namespace CCA
 		};
 
 		playerBase->weight = a_sourceBase->weight;
+		SKSE::log::info("Diagnostic: apply calling DoReset3D");
 		player->DoReset3D(true);
+		SKSE::log::info("Diagnostic: apply DoReset3D returned");
 		const auto transforms = CopySkeletonTransforms(player, sourceRace, a_sourceBase->GetSex());
 		if (!transforms.warning.empty()) {
 			SKSE::log::warn("Appearance copied, but skeleton transforms were incomplete: {}", transforms.warning);
@@ -864,7 +909,9 @@ namespace CCA
 
 	OperationResult RevertAppearance()
 	{
+		SKSE::log::info("Diagnostic: revert requested; waiting for state lock");
 		std::unique_lock lock{ g_stateLock };
+		SKSE::log::info("Diagnostic: revert acquired state lock (active={})", g_state.active);
 		if (!g_state.active) {
 			return { false, "no copied appearance is active" };
 		}
@@ -889,7 +936,9 @@ namespace CCA
 
 		g_state = {};  // Disable donor hooks before rebuilding the normal player.
 		playerBase->weight = original.weight;
+		SKSE::log::info("Diagnostic: revert calling DoReset3D");
 		player->DoReset3D(true);
+		SKSE::log::info("Diagnostic: revert DoReset3D returned");
 
 		SKSE::log::info("Reverted copied appearance; restored scale {} and weight {}", original.effectiveScale, original.weight);
 		return { true, "restored the player's original appearance, scale, and weight" };
@@ -898,6 +947,7 @@ namespace CCA
 	void RestoreFieldsAndClearStateForTransition()
 	{
 		std::unique_lock lock{ g_stateLock };
+		VRDispatch::Cancel();
 		if (g_state.active && g_state.playerBase) {
 			g_state.playerBase->weight = g_state.original.weight;
 			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
@@ -941,8 +991,7 @@ namespace CCA
 			ConsolePrint("Mirrorborn: the selected actor has no valid reference handle.");
 			return;
 		}
-		if (auto* tasks = SKSE::GetTaskInterface()) {
-			tasks->AddTask([handle]() {
+		if (!VRDispatch::Queue([handle]() {
 				auto source = handle.get();
 				if (!source) {
 					ConsolePrint("Mirrorborn: the selected actor was unloaded before the copy task ran.");
@@ -956,21 +1005,18 @@ namespace CCA
 				auto* sourceBase = source->GetActorBase();
 				const auto result = ApplyAppearance(source.get(), sourceBase, source->GetScale());
 				ConsolePrint("Mirrorborn: {}", result.message);
-			});
-		} else {
-			ConsolePrint("Mirrorborn: the SKSE task interface is unavailable.");
+			})) {
+			ConsolePrint("Mirrorborn: appearance scheduling is unavailable; see Mirrorborn.log.");
 		}
 	}
 
 	void QueueRevert()
 	{
-		if (auto* tasks = SKSE::GetTaskInterface()) {
-			tasks->AddTask([]() {
+		if (!VRDispatch::Queue([]() {
 				const auto result = RevertAppearance();
 				ConsolePrint("Mirrorborn: {}", result.message);
-			});
-		} else {
-			ConsolePrint("Mirrorborn: the SKSE task interface is unavailable.");
+			})) {
+			ConsolePrint("Mirrorborn: appearance scheduling is unavailable; see Mirrorborn.log.");
 		}
 	}
 
@@ -1194,41 +1240,37 @@ namespace CCA
 			handle = g_mcmDonors[a_index].actor;
 			baseID = g_mcmDonors[a_index].baseID;
 		}
-		if (auto* tasks = SKSE::GetTaskInterface()) {
-			tasks->AddTask([handle, baseID] {
-				if (baseID != 0) {
-					auto* base = RE::TESForm::LookupByID<RE::TESNPC>(baseID);
-					if (!base) {
-						ConsolePrint("Mirrorborn: the selected NPC record is unavailable.");
-						return;
-					}
-					const auto result = ApplyAppearance(nullptr, base, base->GetHeight());
-					ConsolePrint("Mirrorborn: {}", result.message);
-					if (result.success) {
-						RememberPreset(baseID);
-						const auto notification = std::format("Mirrorborn: Copied {}'s appearance", FormName(base));
-						RE::DebugNotification(notification.c_str());
-					}
+		return VRDispatch::Queue([handle, baseID] {
+			if (baseID != 0) {
+				auto* base = RE::TESForm::LookupByID<RE::TESNPC>(baseID);
+				if (!base) {
+					ConsolePrint("Mirrorborn: the selected NPC record is unavailable.");
 					return;
 				}
-				const auto actor = handle.get();
-				if (!IsNearbyMCMActor(RE::PlayerCharacter::GetSingleton(), actor.get())) {
-					ConsolePrint("Mirrorborn: the selected NPC is no longer nearby.");
-					return;
-				}
-				const auto name = MCMActorName(*actor);
-				auto* base = actor->GetActorBase();
-				const auto result = ApplyAppearance(actor.get(), base, actor->GetScale());
+				const auto result = ApplyAppearance(nullptr, base, base->GetHeight());
 				ConsolePrint("Mirrorborn: {}", result.message);
 				if (result.success) {
-					RememberPreset(base->GetFormID());
-					const auto notification = std::format("Mirrorborn: Copied {}'s appearance", name);
+					RememberPreset(baseID);
+					const auto notification = std::format("Mirrorborn: Copied {}'s appearance", FormName(base));
 					RE::DebugNotification(notification.c_str());
 				}
-			});
-			return true;
-		}
-		return false;
+				return;
+			}
+			const auto actor = handle.get();
+			if (!IsNearbyMCMActor(RE::PlayerCharacter::GetSingleton(), actor.get())) {
+				ConsolePrint("Mirrorborn: the selected NPC is no longer nearby.");
+				return;
+			}
+			const auto name = MCMActorName(*actor);
+			auto* base = actor->GetActorBase();
+			const auto result = ApplyAppearance(actor.get(), base, actor->GetScale());
+			ConsolePrint("Mirrorborn: {}", result.message);
+			if (result.success) {
+				RememberPreset(base->GetFormID());
+				const auto notification = std::format("Mirrorborn: Copied {}'s appearance", name);
+				RE::DebugNotification(notification.c_str());
+			}
+		});
 	}
 
 	void MCMRevert(RE::StaticFunctionTag*)
@@ -1356,6 +1398,7 @@ namespace CCA
 			}
 		}
 		std::scoped_lock lock{ g_stateLock };
+		SKSE::log::info("Diagnostic: save appearance state (active={}, donor available={})", g_state.active, g_state.sourceBase && g_state.sourceRace);
 		if (!g_state.active || !g_state.sourceBase || !g_state.sourceRace) {
 			return;
 		}
@@ -1496,6 +1539,7 @@ namespace CCA
 		}
 		std::scoped_lock lock{ g_stateLock };
 		g_pending = loaded;
+		SKSE::log::info("Diagnostic: load finished reading records (active appearance found={})", loaded.present);
 		if (loaded.present) {
 			SKSE::log::info("Loaded pending appearance donor {:08X}; reapply deferred until PostLoadGame", loaded.sourceBase->GetFormID());
 		}
@@ -1515,6 +1559,7 @@ namespace CCA
 			pending = g_pending;
 			g_pending = {};
 		}
+		SKSE::log::info("Diagnostic: pending appearance reapply task (present={})", pending.present);
 		if (!pending.present) {
 			return;
 		}
@@ -1539,10 +1584,8 @@ namespace CCA
 
 	void QueuePendingReapply()
 	{
-		if (auto* tasks = SKSE::GetTaskInterface()) {
-			tasks->AddTask(ReapplyPendingAppearance);
-		} else {
-			SKSE::log::error("Cannot queue saved appearance reapply: SKSE task interface unavailable");
+		if (!VRDispatch::Queue(ReapplyPendingAppearance)) {
+			SKSE::log::error("Cannot queue saved appearance reapply: scheduler unavailable");
 		}
 	}
 
@@ -1561,7 +1604,7 @@ namespace CCA
 			if (REL::Module::IsVR()) {
 				InstallVRFaceProbe();
 				InstallVRBodyProbes();
-
+				VRDispatch::Install(g_skseVersion, g_stateLock);
 			} else {
 				(void)InstallHooks();
 				(void)TryRegisterRaceMenuCommand();
@@ -1572,6 +1615,11 @@ namespace CCA
 			RestoreFieldsAndClearStateForTransition();
 			break;
 		case SKSE::MessagingInterface::kPostLoadGame:
+			// Also invalidate requests submitted during loading, before consuming this save's state.
+			{
+				std::scoped_lock lock{ g_stateLock };
+				VRDispatch::Cancel();
+			}
 			QueuePendingReapply();
 			break;
 		default:
@@ -1620,6 +1668,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 		}
 	}
 	SKSE::Init(a_skse);
+	CCA::g_skseVersion = a_skse->SKSEVersion();
 	const auto* serialization = SKSE::GetSerializationInterface();
 	const auto* messaging = SKSE::GetMessagingInterface();
 	const auto* tasks = SKSE::GetTaskInterface();
