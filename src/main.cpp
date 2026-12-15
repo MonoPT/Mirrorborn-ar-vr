@@ -5,6 +5,13 @@
 #include <filesystem>
 #include <spdlog/sinks/basic_file_sink.h>
 
+namespace OBody::API
+{
+	using RE::Actor;
+	using RE::TESForm;
+}
+#include "OBodyAPI.h"
+
 using namespace REL::literals;
 
 namespace CCA
@@ -33,10 +40,99 @@ namespace CCA
 		spdlog::flush_on(spdlog::level::info);
 	}
 
+	constexpr std::uint32_t kBodyRecord = 0x4D524F42;  // MROB
+	constexpr std::uint32_t kMaxPresetLength = 4096;
+
+	struct BodyIntegration final : OBody::API::IOBodyReadinessEventListener, OBody::API::IActorChangeEventListener
+	{
+		OBody::API::IPluginInterface* api{};
+		std::atomic_bool ready{};
+
+		std::atomic_uint64_t revision{};
+		bool listening{};
+
+		void OBodyIsReady() override
+		{
+			ready = true;
+			if (!listening && api) {
+				listening = api->RegisterEventListener(*this);
+				SKSE::log::info("OBody preset listener registered: {}", listening);
+			}
+		}
+
+		void OBodyIsNoLongerReady() override
+		{
+			ready = false;
+			++revision;
+		}
+
+		void QueueMenuRefresh(RE::Actor* actor, OBody::API::IPluginInterfaceVersionIndependent* sender, std::string_view preset);
+
+		OnActorGenerated::Response OnActorGenerated(RE::Actor* actor, OnActorGenerated::Flags, OnActorGenerated::Payload& event) override
+		{
+			QueueMenuRefresh(actor, event.responsiblePluginInterface, event.presetName);
+			return OnActorGenerated::Response::None;
+		}
+
+		OnActorPresetChangedWithoutGeneration::Response OnActorPresetChangedWithoutGeneration(
+			RE::Actor* actor, OnActorPresetChangedWithoutGeneration::Flags flags, OnActorPresetChangedWithoutGeneration::Payload& event) override
+		{
+			if (!(flags & OnActorPresetChangedWithoutGeneration::PresetWasUnassigned)) {
+				QueueMenuRefresh(actor, event.responsiblePluginInterface, event.presetName);
+			}
+			return OnActorPresetChangedWithoutGeneration::Response::None;
+		}
+
+		void Request()
+		{
+			OBody::API::SKSEMessages::RequestPluginInterface request{ OBody::API::PluginAPIVersion::v1, &api, this };
+			SKSE::GetMessagingInterface()->Dispatch(request.type, &request, sizeof(request), "OBody");
+			SKSE::log::info("Optional OBody API available: {}", api != nullptr);
+		}
+
+		std::string Preset(RE::Actor* actor) const
+		{
+			OBody::API::PresetAssignmentInformation info{};
+			api->GetPresetAssignedToActor(actor, info);
+			return std::string{ info.presetName };
+		}
+
+		void Assign(RE::PlayerCharacter* player, std::string_view preset) const
+		{
+			OBody::API::AssignPresetPayload payload{};
+			payload.presetName = preset;
+			if (!api->AssignPresetToActor(player, payload)) {
+				SKSE::log::warn("OBody could not assign player preset '{}'", preset);
+			}
+		}
+
+		std::string DonorPreset(RE::Actor* actor, RE::TESNPC* base) const
+		{
+			if (actor) {
+				return Preset(actor);
+			}
+			// Search and recent entries identify a base, not a specific reference.
+			RE::NiPointer<RE::Actor> match;
+			if (auto* lists = RE::ProcessLists::GetSingleton()) {
+				for (const auto& handle : lists->highActorHandles) {
+					const auto candidate = handle.get();
+					if (candidate && candidate->GetActorBase() == base) {
+						if (match) {
+							return {};
+						}
+						match = candidate;
+					}
+				}
+			}
+			return match ? Preset(match.get()) : std::string{};
+		}
+	} g_body;
+
 	struct OriginalMetrics
 	{
 		float effectiveScale{ 1.0F };
 		float weight{ 50.0F };
+		std::optional<std::string> preset{};  // Empty string means explicitly unassigned.
 	};
 
 	struct AppearanceState
@@ -828,6 +924,36 @@ namespace CCA
 		return true;
 	}
 
+	void BodyIntegration::QueueMenuRefresh(RE::Actor* actor, OBody::API::IPluginInterfaceVersionIndependent* sender, std::string_view preset)
+	{
+		// OBody's picker uses its Papyrus interface. Ignore automatic generation and our own refreshes.
+		if (!ready || !actor || actor != RE::PlayerCharacter::GetSingleton() || preset.empty() ||
+			!sender || sender == api || !sender->owner || std::string_view{ sender->owner } != "_Papyrus") {
+			return;
+		}
+		// Leave OBody's event callback before calling back into its API.
+		const auto ticket = ++revision;
+		if (!VRDispatch::Queue([this, ticket, name = std::string{ preset }] {
+				auto* player = RE::PlayerCharacter::GetSingleton();
+				{
+					std::scoped_lock lock{ g_stateLock };
+					if (ticket != revision || !ready || !StateReadyForHooksLocked(player) || !player->Is3DLoaded()) {
+						return;
+					}
+				}
+				// Only the sliders changed. Don't re-enter the donor 3D builders during a menu update.
+				SKSE::log::info("Checking OBody menu selection for copied player: {}", name);
+				if (Preset(player) != name || ticket != revision || !ready) {
+					return;
+				}
+				SKSE::log::info("Applying OBody morphs to copied player");
+				api->ApplyOBodyMorphsToActor(player);
+				SKSE::log::info("OBody player morph update returned");
+			})) {
+			SKSE::log::warn("Could not queue OBody player refresh");
+		}
+	}
+
 	OperationResult ApplyAppearance(
 		RE::Actor* a_sourceActor,
 		RE::TESNPC* a_sourceBase,
@@ -874,6 +1000,16 @@ namespace CCA
 			return { false, "the player has no active AI process to update scale" };
 		}
 
+		++g_body.revision;
+		// OBody persists the current assignment itself, including manual edits.
+		const bool copyBody = !a_loadedOriginal && g_body.ready && g_body.api;
+		if (copyBody && !original.preset) {
+			original.preset = g_body.Preset(player);
+			if (original.preset->size() > kMaxPresetLength) {
+				original.preset.reset();
+			}
+		}
+
 		g_state = {
 			.active = true,
 			.playerBase = playerBase,
@@ -887,6 +1023,12 @@ namespace CCA
 		SKSE::log::info("Diagnostic: apply calling DoReset3D");
 		player->DoReset3D(true);
 		SKSE::log::info("Diagnostic: apply DoReset3D returned");
+		if (copyBody && original.preset && g_body.ready) {
+			const auto preset = g_body.DonorPreset(a_sourceActor, a_sourceBase);
+			if (!preset.empty()) {
+				g_body.Assign(player, preset);
+			}
+		}
 		const auto transforms = CopySkeletonTransforms(player, sourceRace, a_sourceBase->GetSex());
 		if (!transforms.warning.empty()) {
 			SKSE::log::warn("Appearance copied, but skeleton transforms were incomplete: {}", transforms.warning);
@@ -934,11 +1076,15 @@ namespace CCA
 			return { false, "the player has no active AI process to restore scale" };
 		}
 
+		++g_body.revision;
 		g_state = {};  // Disable donor hooks before rebuilding the normal player.
 		playerBase->weight = original.weight;
 		SKSE::log::info("Diagnostic: revert calling DoReset3D");
 		player->DoReset3D(true);
 		SKSE::log::info("Diagnostic: revert DoReset3D returned");
+		if (original.preset && g_body.ready && g_body.api) {
+			g_body.Assign(player, *original.preset);
+		}
 
 		SKSE::log::info("Reverted copied appearance; restored scale {} and weight {}", original.effectiveScale, original.weight);
 		return { true, "restored the player's original appearance, scale, and weight" };
@@ -1411,6 +1557,11 @@ namespace CCA
 		};
 		if (!a_intfc->WriteRecord(kAppearanceRecord, kAppearanceVersion, record)) {
 			SKSE::log::error("Failed to serialize the active appearance copy");
+			return;
+		}
+		if (const auto& preset = g_state.original.preset; preset &&
+			!a_intfc->WriteRecord(kBodyRecord, 1, preset->c_str(), static_cast<std::uint32_t>(preset->size() + 1))) {
+			SKSE::log::error("Failed to save original OBody assignment");
 		}
 	}
 
@@ -1453,10 +1604,19 @@ namespace CCA
 		const bool isVR = REL::Module::IsVR();
 		std::vector<RE::FormID> recent;
 		PendingState loaded;
+		std::optional<std::string> originalPreset;
 		std::uint32_t type = 0;
 		std::uint32_t version = 0;
 		std::uint32_t length = 0;
 		while (a_intfc->GetNextRecordInfo(type, version, length)) {
+			if (type == kBodyRecord && version == 1 && length && length <= kMaxPresetLength + 1) {
+				std::string preset(length, '\0');
+				if (a_intfc->ReadRecordData(preset.data(), length) == length && preset.find('\0') == length - 1) {
+					preset.pop_back();
+					originalPreset = std::move(preset);
+				}
+				continue;
+			}
 			if (type == kRecentPresetRecord) {
 				ReadMCMHistoryRecord(a_intfc, version, length, recent);
 				continue;
@@ -1538,6 +1698,7 @@ namespace CCA
 			g_mcmReady = false;
 		}
 		std::scoped_lock lock{ g_stateLock };
+		loaded.original.preset = std::move(originalPreset);
 		g_pending = loaded;
 		SKSE::log::info("Diagnostic: load finished reading records (active appearance found={})", loaded.present);
 		if (loaded.present) {
@@ -1596,6 +1757,7 @@ namespace CCA
 		}
 		switch (a_message->type) {
 		case SKSE::MessagingInterface::kPostPostLoad:
+			g_body.Request();
 			if (!REL::Module::IsVR()) {
 				(void)TryRegisterRaceMenuCommand();
 			}
@@ -1604,7 +1766,9 @@ namespace CCA
 			if (REL::Module::IsVR()) {
 				InstallVRFaceProbe();
 				InstallVRBodyProbes();
-				VRDispatch::Install(g_skseVersion, g_stateLock);
+				if (VRDispatch::Install(g_skseVersion, g_stateLock) && g_body.api) {
+					VRDispatch::InstallOBodyBridge();
+				}
 			} else {
 				(void)InstallHooks();
 				(void)TryRegisterRaceMenuCommand();

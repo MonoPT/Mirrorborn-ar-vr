@@ -8,7 +8,7 @@ namespace CCA::VRDispatch
 {
 namespace
 {
-// Only the executable's aligned ReleaseSemaphore import is redirected. SKSEVR is read-only.
+// SKSEVR is read-only. The engine's ReleaseSemaphore import provides the post-dispatch boundary.
 constexpr std::uintptr_t releaseSlot = 0x157F3F8;
 constexpr std::uintptr_t releaseReturn = 0x5C9FCB;
 constexpr std::uintptr_t siteA = 0x5BB273;
@@ -260,11 +260,11 @@ bool InstallRelease()
 }
 } // namespace
 
-void Install(std::uint32_t skseVersion, std::recursive_mutex &stateLock)
+bool Install(std::uint32_t skseVersion, std::recursive_mutex &stateLock)
 {
     static std::atomic_flag attempted{};
     if (!REL::Module::IsVR() || attempted.test_and_set() || !GetModuleHandleW(L"skeevr.dll"))
-        return;
+        return false;
     game = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
     skse = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(L"sksevr_1_4_15.dll"));
     state = &stateLock;
@@ -273,10 +273,24 @@ void Install(std::uint32_t skseVersion, std::recursive_mutex &stateLock)
     {
         SKSE::log::error("VR appearance scheduling disabled: cannot verify RaceMenu workaround; no "
                          "locked fallback");
-        return;
+        return false;
     }
     installed.store(true);
     SKSE::log::info("VR appearance scheduling: RaceMenu post-dispatch workaround enabled");
+    return true;
+}
+
+bool OwnsTaskLock()
+{
+    CRITICAL_SECTION snapshot{};
+    return installed.load() && Read(skse + queueLock, snapshot) &&
+           reinterpret_cast<std::uintptr_t>(snapshot.OwningThread) == GetCurrentThreadId();
+}
+
+bool StageCurrent(std::function<void()> operation)
+{
+    // Already inside a task. Enqueuing another SKSE task here would run under the same lock.
+    return installed.load() && Stage(generation.load(), std::move(operation));
 }
 
 bool Queue(std::function<void()> operation)

@@ -13,7 +13,14 @@ for (const line of session) {
     const thread = line.match(/\[thread (\d+)\]/)?.[1];
     assert(!/VR appearance (batch |scheduling )?(cancelled|aborted|disabled)|Cannot queue VR appearance/.test(line), line);
     const entry = line.match(/running post-dispatch, SKSE queue owner=(\d+)/);
-    if (entry) {
+    assert(!line.includes('VR OBody: skipped locked morph update'), line);
+    if (line.includes('VR OBody: applying post-dispatch morphs')) {
+        assert(task && task.thread === thread && !task.kind && line.endsWith('00000014'), line);
+        task.kind = 'morph';
+    } else if (line.includes('VR OBody: morphs returned')) {
+        assert(task?.kind === 'morph' && task.thread === thread && line.endsWith('00000014'), line);
+        task.success = true;
+    } else if (entry) {
         assert(!task && thread && thread !== entry[1], line);
         task = { thread };
     } else if (/Diagnostic: (apply|revert) requested/.test(line)) {
@@ -40,4 +47,8 @@ for (const line of session) {
 }
 assert(!task, 'Last deferred operation did not return');
 for (const kind of ['copy', 'revert', 'load']) assert(completed.has(kind), `Missing successful ${kind}`);
+if (process.argv.includes('--obody')) {
+    assert(session.some(line => line.includes('VR OBody: post-dispatch morph bridge enabled')), 'Missing OBody bridge');
+    assert(completed.has('morph'), 'No completed player morph update');
+}
 console.log('Verified post-dispatch copy, revert and load reapply in the latest session.');

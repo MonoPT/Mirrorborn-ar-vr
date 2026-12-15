@@ -9,6 +9,14 @@ Copy an NPC’s appearance onto your character in **Skyrim AE or VR**, then swit
 - **Recent presets:** The menu remembers your last 10 distinct successful copies for each save. Copying the same NPC again moves them to the top without adding a duplicate.
 - **Revert appearance:** Restore your original look. This option only appears while a copy is active.
 
+## Optional: OBody NG (AE and VR)
+
+Mirrorborn automatically uses [OBody NG](https://github.com/Aietos/OBody-NG) when its SKSE plugin API v1 is available and ready. No OBody installation or configuration is required.
+
+Copying a nearby NPC also copies their assigned preset to the player. Search and Recent presets need a single matching high-process actor. If no preset can be identified, the player's current preset stays in place. Changing your own preset in OBody while copied does not change the NPC. OBody saves your current selection; **Revert appearance** restores the assignment you had before the first copy, including no assignment.
+
+**Skyrim VR:** With OBody and RaceMenu BodyMorph API v4, Mirrorborn also hooks RaceMenu's `ApplyBodyMorphs` interface. OBody mesh updates requested with deferred skin updates inside the locked SKSEVR task dispatcher run after the lock is released. This covers only player updates, including those outside a copy. NPC updates are unchanged. It does not change preset assignments or disable parallel morphing. Look for `VR OBody: post-dispatch morph bridge enabled` in `Mirrorborn.log`. Other callers and unlocked updates pass through unchanged.
+
 ## Install on Skyrim VR
 
 **Requirements**
